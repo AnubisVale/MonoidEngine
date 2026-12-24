@@ -131,6 +131,7 @@ impl Drop for EngineHandle {
 pub struct SceneEntities {
     pub main_cube: Entity,
     pub child_cube: Entity,
+    pub floor: Entity,
     pub player: Entity,
     pub canvas: Entity,
     pub inspector_canvas: Entity,
@@ -167,6 +168,25 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_renderable(child, 0);
     world.materials.insert(child, PbrMaterial::default());
     world.set_parent(child, cube).expect("child cube parents to main cube");
+    // 10x10 physical PBR floor slab below the cubes and floating UI panels (receives & bounces GI).
+    let floor = world.spawn();
+    world.insert_name(floor, "Floor");
+    world.insert_transform(floor, Transform {
+        pos: Vec3A::new(0.0, -1.6, 0.0),
+        rot: Quat::IDENTITY,
+        scale: Vec3A::new(10.0, 0.12, 10.0),
+    });
+    world.insert_renderable(floor, 0);
+    world.materials.insert(floor, PbrMaterial {
+        base_color: [0.38, 0.40, 0.44].map(srgb_to_linear),
+        hue: 220.0,
+        metallic: 0.08,
+        roughness: 0.32,
+        clearcoat: 0.15,
+        clearcoat_roughness: 0.20,
+        ior: 1.5,
+        emissive: [0.0; 3],
+    });
     // Player camera entity: at (0, 0, 4.2) looking down -Z so both cubes are in frame. Free-fly, no gravity.
     let player = world.spawn();
     world.insert_name(player, "Player");
@@ -202,7 +222,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     let rim_light = spawn_light(world, "Rim Light", Vec3::new(-0.4277464, -0.0416542, -0.9029385), [0.8, 0.85, 1.0], 0.6);
     let (canvas, sliders, buttons) = spawn_material_editor_canvas(world);
     let inspector_canvas = spawn_inspector_canvas(world, cube, canvas);
-    SceneEntities { main_cube: cube, child_cube: child, player, canvas, inspector_canvas, sliders, buttons, skybox, gi, key_light, fill_light, rim_light }
+    SceneEntities { main_cube: cube, child_cube: child, floor, player, canvas, inspector_canvas, sliders, buttons, skybox, gi, key_light, fill_light, rim_light }
 }
 
 /// Build the floating in-world PBR + emission Material Editor Canvas beside the cubes.
@@ -571,7 +591,7 @@ mod tests {
         e.consumer.update();
         let s = e.consumer.read().clone();
         assert!(s.entity_count > 10, "cubes + player + material editor canvas UI");
-        assert_eq!(s.instances.len(), 2);
+        assert_eq!(s.instances.len(), 3);
         assert!(!s.ui_instances.is_empty(), "in-world UI instances published");
         assert!(s.ui_hit_targets.len() >= 9, "material editor + inspector interactive targets");
         assert!(s.tick_count > 5, "ticks {}", s.tick_count);

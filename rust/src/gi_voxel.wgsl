@@ -101,20 +101,38 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n_lights = i32(u.light_count.x + 0.5);
     let bounce_k = clamp(u.gi_params0.w, 0.0, 0.85);
 
-    // 1. Inject dynamic renderable meshes (analytic chamfered-cube <-> diamond SDF)
+    // 1. Inject dynamic renderable meshes (exact OBB + SDF for uniform morph cubes AND non-uniform slabs like Floor)
     for (var mi = 0u; mi < counts.mesh_count; mi = mi + 1u) {
         let m = meshes[mi];
         let lp = (m.inv_model * vec4<f32>(wp, 1.0)).xyz;
-        // Fast local bounding sphere reject
-        if (dot(lp, lp) > 1.35) { continue; }
-        let morph = m.model_rot[3].y;
-        let scale = max(m.model_rot[3].x, 0.05);
-        let d_world = sd_morph_mesh(lp, morph) * scale;
+        let extents = vec3<f32>(max(m.model_rot[0].w, 0.02), max(m.model_rot[1].w, 0.02), max(m.model_rot[2].w, 0.02));
+        let half_ext = extents * 0.5;
+        let sp = lp * extents; // oriented world-unit coordinates
         let shell = voxel_size * 0.90;
-        if (d_world > shell) { continue; }
+        // Fast exact world-unit OBB reject (works for 10x0.12x10 floor slabs and unit cubes alike)
+        if (any(abs(sp) > half_ext + vec3<f32>(shell))) { continue; }
+
+        let morph = m.model_rot[3].y;
+        let is_uniform = abs(extents.x - extents.y) < 0.02 && abs(extents.x - extents.z) < 0.02;
+        var d_world = 0.0;
+        var n_local = vec3<f32>(0.0, 1.0, 0.0);
+        if (is_uniform) {
+            d_world = sd_morph_mesh(lp, morph) * extents.x;
+            if (d_world > shell) { continue; }
+            n_local = sdf_normal(lp, morph);
+        } else {
+            d_world = sd_box(sp, half_ext);
+            if (d_world > shell) { continue; }
+            let e = 0.005;
+            let gx = sd_box(sp + vec3<f32>(e, 0.0, 0.0), half_ext) - sd_box(sp - vec3<f32>(e, 0.0, 0.0), half_ext);
+            let gy = sd_box(sp + vec3<f32>(0.0, e, 0.0), half_ext) - sd_box(sp - vec3<f32>(0.0, e, 0.0), half_ext);
+            let gz = sd_box(sp + vec3<f32>(0.0, 0.0, e), half_ext) - sd_box(sp - vec3<f32>(0.0, 0.0, e), half_ext);
+            let g = vec3<f32>(gx, gy, gz);
+            let gl = length(g);
+            n_local = select(vec3<f32>(0.0, 1.0, 0.0), g / max(gl, 1e-5), gl > 1e-5);
+        }
 
         let cov = clamp(1.0 - max(d_world, 0.0) / shell, 0.0, 1.0);
-        let n_local = sdf_normal(lp, morph);
         let n_world = normalize((mat3x3<f32>(m.model_rot[0].xyz, m.model_rot[1].xyz, m.model_rot[2].xyz)) * n_local);
 
         let albedo = m.base_color.rgb;

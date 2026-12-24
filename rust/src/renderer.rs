@@ -1197,13 +1197,16 @@ impl Renderer {
             core.scratch_meshes.clear();
             for inst in &snap.instances {
                 let m = Mat4::from_cols_array_2d(&inst.model);
-                let scale = m.x_axis.truncate().length().max(0.05);
+                let sx = m.x_axis.truncate().length().max(0.02);
+                let sy = m.y_axis.truncate().length().max(0.02);
+                let sz = m.z_axis.truncate().length().max(0.02);
+                let scales = [sx, sy, sz];
                 let mut rot_cols = m.to_cols_array_2d();
                 for c in 0..3 {
                     let v = Vec3::new(rot_cols[c][0], rot_cols[c][1], rot_cols[c][2]).normalize_or_zero();
-                    rot_cols[c] = [v.x, v.y, v.z, 0.0];
+                    rot_cols[c] = [v.x, v.y, v.z, scales[c]];
                 }
-                rot_cols[3] = [scale, inst.morph, 0.0, 1.0];
+                rot_cols[3] = [sx, inst.morph, 0.0, 1.0];
                 core.scratch_meshes.push(VoxelMesh {
                     inv_model: m.inverse().to_cols_array_2d(),
                     model_rot: rot_cols,

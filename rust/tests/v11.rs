@@ -123,3 +123,30 @@ fn all_v11_gi_shaders_validate_with_naga_and_have_expected_entry_points() {
         }
     }
 }
+
+
+#[test]
+fn floor_entity_is_10x10_named_editable_and_in_snapshot() {
+    let mut w = World::default();
+    let s = spawn_scene(&mut w);
+    assert_eq!(w.names.get(s.floor), Some("Floor"));
+    let t = w.transforms.get(s.floor).expect("Floor has Transform");
+    assert!(close(t.scale.x, 10.0) && close(t.scale.z, 10.0));
+    assert!(t.pos.y < -1.0);
+    assert!(w.renderables.dense_of(s.floor).is_some());
+    let m = w.materials.get(s.floor).expect("Floor has PbrMaterial");
+    assert!(m.roughness < GlobalIllumination::default().ssr_max_roughness);
+    let roots = build_visible_hierarchy(&w);
+    assert!(roots.iter().any(|r| r.0 == s.floor), "Floor missing from Inspector hierarchy");
+    // Live-editable via Inspector
+    assert!(apply_field_edit(&mut w, fid(s.floor, ComponentKind::PbrMaterial, 5), FieldValue::Float(0.20)));
+    assert!(close(w.materials.get(s.floor).unwrap().roughness, 0.20));
+    // Propagates to snapshot (Main Cube + Child Cube + Floor = 3)
+    let sn = snap(&w);
+    assert_eq!(sn.instances.len(), 3);
+    assert!(sn.instances.iter().any(|i| close(i.material.params[0], 0.20)));
+    // Cleaned up on despawn
+    assert!(w.despawn(s.floor));
+    assert!(w.materials.dense_of(s.floor).is_none());
+    assert!(w.renderables.dense_of(s.floor).is_none());
+}
