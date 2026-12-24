@@ -30,7 +30,7 @@ struct Uniforms {
     gi_params1: vec4<f32>,     // x = voxel_world_extent, y = gtao_intensity, z = gtao_radius, w = bent_normal_strength
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
-    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness, zw = unused
+    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
 };
 
 struct MaterialGpu {
@@ -142,7 +142,14 @@ fn studio_env(dir_in: vec3<f32>, rough: f32) -> vec3<f32> {
 }
 
 fn irradiance(n: vec3<f32>) -> vec3<f32> {
-    return studio_env(n, 1.0) * 0.55;
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    let c0 = studio_env(n, 1.0);
+    let c1 = studio_env(normalize(n * 0.7 + t * 0.714), 1.0);
+    let c2 = studio_env(normalize(n * 0.7 - t * 0.357 + b * 0.618), 1.0);
+    let c3 = studio_env(normalize(n * 0.7 - t * 0.357 - b * 0.618), 1.0);
+    return c0 * 0.40 + (c1 + c2 + c3) * 0.20;
 }
 
 // ---- Analytical Split-Sum BRDF Directional Albedo (Lazarov 2013 / Karis 2014) ----

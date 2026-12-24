@@ -17,18 +17,18 @@ fn gtgi_fields_exposed_in_ecs_inspector_clamped_and_propagated() {
     let mut w = World::default();
     let s = spawn_scene(&mut w);
     let g = w.gi().get(s.gi).unwrap();
-    assert!(close(g.gtgi_intensity, 1.0));
+    assert!(close(g.gtgi_intensity, 1.5));
     assert!(close(g.gtgi_thickness, 0.25));
 
     let comps = inspect_entity(&w, s.gi);
     let gi_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).unwrap();
-    assert_eq!(gi_comp.fields.len(), 15);
+    assert_eq!(gi_comp.fields.len(), 17);
     assert_eq!(gi_comp.fields[13].name, "gtgi_int");
     assert_eq!(gi_comp.fields[14].name, "gtgi_thick");
 
     // Edit & verify clamps
     assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 13), FieldValue::Float(9.0)));
-    assert!(close(w.gi().get(s.gi).unwrap().gtgi_intensity, 4.0));
+    assert!(close(w.gi().get(s.gi).unwrap().gtgi_intensity, 8.0));
     assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 13), FieldValue::Float(-2.0)));
     assert!(close(w.gi().get(s.gi).unwrap().gtgi_intensity, 0.0));
 

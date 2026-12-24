@@ -448,11 +448,25 @@ impl Default for LightSnapshot {
     fn default() -> Self { LightSnapshot { dir_to_light: [0.0, 1.0, 0.0], intensity: 0.0, color: [1.0; 3] } }
 }
 
+/// Characteristic uniform player/camera scale derived from Transform.scale,
+/// clamped to [1e-3, 1e3] so scale-aware GI (SSGI, SSR, VXGI, VXR) and camera near/far
+/// remain well-conditioned from 0.001x micro scale to 1000x giant scale.
+#[inline]
+pub fn player_scale_from_transform(scale: Vec3) -> f32 {
+    let sx = if scale.x.is_finite() { scale.x.abs() } else { 1.0 };
+    let sy = if scale.y.is_finite() { scale.y.abs() } else { 1.0 };
+    let sz = if scale.z.is_finite() { scale.z.abs() } else { 1.0 };
+    let avg = (sx + sy + sz) / 3.0;
+    if avg <= 0.0 || !avg.is_finite() { 1.0 } else { avg.clamp(1e-3, 1e3) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraSnapshot {
     pub pos: Vec3,
     pub rot: Quat,
     pub camera: Camera,
+    /// Characteristic player scale (derived from Player Transform.scale, default 1.0).
+    pub player_scale: f32,
 }
 
 /// Per-instance material written to the GPU instance storage buffer (16-byte aligned, 128 bytes).
@@ -505,7 +519,12 @@ pub fn linear_rgb_to_hue(c: [f32; 3]) -> f32 {
 
 // ------------------------------------------------------------------ GlobalIllumination (v11)
 
-/// 4-part hybrid diffuse + specular GI component (GTAO + 5-cone VXGI diffuse + Hi-Z SSR + 1-cone VXGI specular).
+/// 4-part scale-aware hybrid GI component:
+///   - SSGI (visibility-bitmask near-field screen-space diffuse GI + GTAO)
+///   - SSR  (linear-Z Hi-Z screen-space specular reflections)
+///   - VXGI (single-bounce 5-cone voxel diffuse GI)
+///   - VXR  (single-bounce 1-cone voxel specular reflections)
+///
 /// Every tunable GI parameter lives here in the ECS — zero hidden hardcoded GI switches.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlobalIllumination {
@@ -524,10 +543,15 @@ pub struct GlobalIllumination {
     pub specular_occlusion_strength: f32,
     pub gtgi_intensity: f32,
     pub gtgi_thickness: f32,
+    /// Automatically scale SSGI, SSR, VXGI, VXR, GTAO, and camera near/far with player scale.
+    pub scale_aware: bool,
+    /// Manual GI scale multiplier (0.001..1000.0); multiplied with player scale when scale_aware is true.
+    pub gi_scale: f32,
 }
 impl Default for GlobalIllumination {
     fn default() -> Self {
-        // Default extent 12.0 over 64^3 -> voxel_size = 0.1875; gtao_radius = 0.34 (~1.8 * voxel_size).
+        // Default base extent 12.0 m over 64^3 -> voxel_size = 0.1875 m; gtao_radius = 0.34 m (~1.8 * voxel_size).
+        // All meter quantities are scaled dynamically by effective gi_scale when scale_aware is enabled.
         GlobalIllumination {
             enabled: true,
             voxel_diffuse_intensity: 2.5,
@@ -538,21 +562,23 @@ impl Default for GlobalIllumination {
             gtao_radius: 0.34,
             bent_normal_strength: 0.75,
             ssr_intensity: 1.0,
-            ssr_max_roughness: 0.45,
+            ssr_max_roughness: 0.65,
             ssr_thickness: 0.15,
             ssr_border_fade: 0.10,
             specular_occlusion_strength: 1.0,
-            gtgi_intensity: 1.0,
+            gtgi_intensity: 1.5,
             gtgi_thickness: 0.25,
+            scale_aware: true,
+            gi_scale: 1.0,
         }
     }
 }
 
-pub const GI_FIELDS: [&str; 15] = [
+pub const GI_FIELDS: [&str; 17] = [
     "enabled", "vox_diff", "vox_spec", "vox_bounce", "vox_extent",
     "gtao_int", "gtao_rad", "bent_nrm",
     "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
-    "gtgi_int", "gtgi_thick",
+    "gtgi_int", "gtgi_thick", "scale_aware", "gi_scale",
 ];
 
 crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect("GlobalIllumination") {
@@ -569,8 +595,10 @@ crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect
     "ssr_thick": FieldKind::Float { min: 0.01, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].ssr_thickness)), set(|s, d, v| { s.data[d].ssr_thickness = v.as_f32().clamp(0.01, 2.0); }),
     "ssr_fade": FieldKind::Float { min: 0.01, max: 0.45 } => get(|s, d| FieldValue::Float(s.data[d].ssr_border_fade)), set(|s, d, v| { s.data[d].ssr_border_fade = v.as_f32().clamp(0.01, 0.45); }),
     "spec_occ": FieldKind::Float { min: 0.0, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].specular_occlusion_strength)), set(|s, d, v| { s.data[d].specular_occlusion_strength = v.as_f32().clamp(0.0, 2.0); }),
-    "gtgi_int": FieldKind::Float { min: 0.0, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].gtgi_intensity)), set(|s, d, v| { s.data[d].gtgi_intensity = v.as_f32().clamp(0.0, 4.0); }),
+    "gtgi_int": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].gtgi_intensity)), set(|s, d, v| { s.data[d].gtgi_intensity = v.as_f32().clamp(0.0, 8.0); }),
     "gtgi_thick": FieldKind::Float { min: 0.02, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].gtgi_thickness)), set(|s, d, v| { s.data[d].gtgi_thickness = v.as_f32().clamp(0.02, 2.0); }),
+    "scale_aware": FieldKind::Bool => get(|s, d| FieldValue::Int(i32::from(s.data[d].scale_aware))), set(|s, d, v| { s.data[d].scale_aware = v.as_i32() != 0; }),
+    "gi_scale": FieldKind::Float { min: 0.001, max: 1000.0 } => get(|s, d| FieldValue::Float(s.data[d].gi_scale)), set(|s, d, v| { s.data[d].gi_scale = v.as_f32().clamp(1e-3, 1e3); }),
 });
 
 #[cfg(test)]

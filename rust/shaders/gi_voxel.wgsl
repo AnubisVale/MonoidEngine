@@ -28,7 +28,7 @@ struct Uniforms {
     gi_params1: vec4<f32>,     // x = voxel_world_extent, y = gtao_intensity, z = gtao_radius, w = bent_normal_strength
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
-    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness, zw = unused
+    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
 };
 
 struct VoxelMesh {
@@ -128,7 +128,7 @@ fn voxel_transmittance(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, voxel_size
 fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= 64u || gid.y >= 64u || gid.z >= 64u) { return; }
 
-    let extent = max(u.gi_params1.x, 2.0);
+    let extent = max(u.gi_params1.x, 1e-3);
     let voxel_size = extent / VOXEL_DIM;
     let center = u.gi_params3.yzw;
     let uvw = (vec3<f32>(gid) + vec3<f32>(0.5)) / VOXEL_DIM;
@@ -143,7 +143,7 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var mi = 0u; mi < counts.mesh_count; mi = mi + 1u) {
         let m = meshes[mi];
         let lp = (m.inv_model * vec4<f32>(wp, 1.0)).xyz;
-        let extents = vec3<f32>(max(m.model_rot[0].w, 0.02), max(m.model_rot[1].w, 0.02), max(m.model_rot[2].w, 0.02));
+        let extents = vec3<f32>(max(m.model_rot[0].w, 1e-4), max(m.model_rot[1].w, 1e-4), max(m.model_rot[2].w, 1e-4));
         let half_ext = extents * 0.5;
         let sp = lp * extents; // oriented world-unit coordinates
         let shell = voxel_size * 0.90;
@@ -161,7 +161,7 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             d_world = sd_box(sp, half_ext);
             if (d_world > shell) { continue; }
-            let e = 0.005;
+            let e = max(voxel_size * 0.02, 1e-5);
             let gx = sd_box(sp + vec3<f32>(e, 0.0, 0.0), half_ext) - sd_box(sp - vec3<f32>(e, 0.0, 0.0), half_ext);
             let gy = sd_box(sp + vec3<f32>(0.0, e, 0.0), half_ext) - sd_box(sp - vec3<f32>(0.0, e, 0.0), half_ext);
             let gz = sd_box(sp + vec3<f32>(0.0, 0.0, e), half_ext) - sd_box(sp - vec3<f32>(0.0, 0.0, e), half_ext);
@@ -205,7 +205,7 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let em = meshes[ei];
                 let Le = em.emissive.rgb;
                 if (max(Le.r, max(Le.g, Le.b)) <= 0.001) { continue; }
-                let ex = vec3<f32>(max(em.model_rot[0].w, 0.02), max(em.model_rot[1].w, 0.02), max(em.model_rot[2].w, 0.02));
+                let ex = vec3<f32>(max(em.model_rot[0].w, 1e-4), max(em.model_rot[1].w, 1e-4), max(em.model_rot[2].w, 1e-4));
                 let area = max(ex.x * ex.y, max(ex.y * ex.z, ex.z * ex.x));
                 let ec = mesh_world_center(em);
                 let to_e = ec - recv;

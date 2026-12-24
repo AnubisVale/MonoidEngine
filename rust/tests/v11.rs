@@ -25,7 +25,7 @@ fn gi_entity_spawned_named_with_efficient_defaults_and_in_hierarchy() {
     let voxel_size = g.voxel_world_extent / 64.0;
     assert!(close(voxel_size, 0.1875));
     assert!(g.gtao_radius > voxel_size * 1.5 && g.gtao_radius < voxel_size * 2.2);
-    assert!(close(g.ssr_max_roughness, 0.45));
+    assert!(close(g.ssr_max_roughness, 0.65));
     let roots = build_visible_hierarchy(&w);
     assert!(roots.iter().any(|r| r.0 == s.gi), "Global Illumination entity missing from Inspector hierarchy");
 }
@@ -56,7 +56,7 @@ fn gi_inspector_reflection_exposes_all_13_fields_with_clamps() {
     let s = spawn_scene(&mut w);
     let comps = inspect_entity(&w, s.gi);
     let gi_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).expect("GI reflected");
-    assert_eq!(gi_comp.fields.len(), 15);
+    assert_eq!(gi_comp.fields.len(), 17);
     assert_eq!(w.component_id::<pbrviz::scene::GlobalIlluminationStore>(), Some(pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination));
     assert_eq!(w.store_by_id(pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).unwrap().type_name(), "GlobalIllumination");
 

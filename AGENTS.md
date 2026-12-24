@@ -252,7 +252,7 @@ components and remain editable in the Inspector.** No hidden renderer-only knobs
 
 ---
 
-## 7. Rendering, Shaders, Physical PBR & Single-Bounce VXGI
+## 7. Rendering, Shaders, Physical PBR & Scale-Aware Hybrid GI (SSGI / SSR / VXGI / VXR)
 
 ### Unlit-free physical PBR + emission (strict)
 - **All illumination MUST be physically driven through PBR materials and emissive surfaces**, including
@@ -265,16 +265,38 @@ Multi-scattering GGX, height-correlated isotropic/anisotropic GGX, Frostbite rou
 `KHR_materials_specular`, clearcoat, sheen, thin-film iridescence, subsurface, and HDR emission.
 All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
 
-### Hybrid GI
-- High-frequency diffuse: 32-bit visibility-bitmask GTAO/SSGI with bent normals.
-- Low-frequency diffuse: 5-cone diffuse voxel cone tracing over the 64³ radiance volume (Beer-Lambert).
-- High-frequency specular: linear-Z Hi-Z SSR.
-- Low-frequency specular: 1-cone specular VXGI blended into the procedural `Skybox` IBL.
+### Hybrid GI (four scale-aware paths: SSGI, SSR, VXGI, VXR)
+- **SSGI** (high-frequency screen-space diffuse): 32-bit visibility-bitmask GTGI (`GTAO_SLICES = 4`,
+  `GTAO_STEPS = 6`, quadratic step spacing) over `ssgi_rad = max(gtao_rad * 6, 2.4 * gi_scale)`, paired
+  with tight contact GTAO + bent normals within `gtao_rad`.
+- **VXGI** (low-frequency global diffuse): single-bounce 5-cone diffuse voxel cone tracing over the 64³
+  radiance volume (Beer-Lambert step correction, opacity-conservative occlusion) -> `Skybox` IBL fallback.
+- **SSR** (high-frequency screen-space specular): linear-Z Hi-Z ray march (40 steps + 6-step binary
+  search, front-face & thickness validation) with contact-hardening glossy roughness blur.
+- **VXR** (low-frequency global specular): single-bounce 1-cone specular voxel reflection (32 steps,
+  GGX roughness aperture) blended into the procedural `Skybox` IBL, with non-additive SSR <-> VXR handoff.
 
-### Single-bounce VXGI (strict)
-- Voxel GI is **single-bounce by design**. `gi_voxel.wgsl` writes direct sun/fill lighting (voxel-shadowed),
-  emissive self-radiance, and one analytic bounce from emissive meshes/quads. **No temporal or iterative
-  multi-bounce feedback** may be added.
+### Scale-aware GI & camera precision (strict)
+- Players may scale themselves to extreme proportions (`0.001×` to `1000×`). All four GI paths
+  (**SSGI, SSR, VXGI, VXR**), GTAO, and camera near/far MUST remain scale-aware — **never introduce
+  hardcoded meter biases, thicknesses, ray lengths, or depth floors**.
+- Effective scale `gi_scale = compute_effective_gi_scale(player_scale, gi)` is derived from the player's
+  `Transform.scale` (when `GlobalIllumination::scale_aware` is true) multiplied by
+  `GlobalIllumination::gi_scale` (clamped to `[1e-3, 1e3]`), and passed in `gi_params4.z`.
+- `near` and `far` scale with `gi_scale` so the `far / near` 32-bit depth precision ratio stays constant
+  across all scales (`linearize_depth` and bilateral upsampling use a `1e-5` floor).
+- **VXGI & VXR** scale `voxel_world_extent` by `gi_scale` and snap `voxel_center` (`gi_params3.yzw`) to
+  `2 * voxel_size` increments around the camera eye (`compute_snapped_voxel_center`) to eliminate
+  voxel swimming/shimmer while keeping the grid centered on the player at any position or scale.
+- **SSGI & SSR** scale world-space radii/thicknesses by `gi_scale` AND floor normal biases / thicknesses
+  against the local world-space pixel footprint `pixel_world = 2 * view_z * tan(fov_y / 2) / screen_h`.
+- All 17 `GlobalIllumination` fields (including `gtgi_int` default `1.5`, `ssr_max_r` default `0.65`,
+  `scale_aware` default `true`, and `gi_scale` default `1.0`) are ECS-reflected in the Inspector.
+
+### Single-bounce VXGI & VXR (strict)
+- Voxel GI (**VXGI** & **VXR**) is **single-bounce by design**. `gi_voxel.wgsl` writes direct sun/fill
+  lighting (voxel-shadowed), emissive self-radiance, and one analytic bounce from emissive meshes/quads.
+  **No temporal or iterative multi-bounce feedback** may be added.
 - If GI looks too weak, **tune the exposed single-bounce constants** instead of adding bounces:
   `GlobalIllumination::voxel_diffuse_intensity` (`vox_diff`), `voxel_specular_intensity` (`vox_spec`),
   and `voxel_bounce_strength` (`vox_bounce`, a single-bounce emissive gain), all Inspector-editable
@@ -283,21 +305,30 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
 ### Math & blending invariants (verify before touching GI)
 - **Lambertian BRDF factor:** outgoing radiance is `L_o = albedo / PI * E`. Apply `1/PI` exactly once;
   never attenuate twice with `1/PI`, and never drop it.
-- Diffuse cone results are average radiance: `E = PI * L_avg`, so `albedo/PI * E = albedo * L_avg`.
-- Voxel cones already integrate occlusion. Do not multiply the voxel bounce by GTAO/AO a second time;
-  AO modulates the sky/ambient part only.
+- Diffuse cone and SSGI results are average incoming radiance `L_avg = E / PI`, so the composite
+  evaluates `albedo * kD * L_avg`. `irradiance(n)` MUST return average sky radiance (no `0.55`
+  dimming mismatch) so bevel fallbacks and GI-off paths match GI-on exposure.
+- **SSGI solid-angle integration:** `t_prev_hdr` already holds exitant radiance and the 32-bit visibility
+  bitmask already encodes solid angle. Normalize slice sectors by `HALF_PI * sector_w * cos(theta_recv)`
+  with a soft front-face emitter guard — **never multiply by an extra `n_emit_dot`** (double-cosine
+  attenuation), and **never multiply SSGI by `mb_ao`** (crushes near-field bounce in corners).
+- **Energy-conserving handoffs (zero double-counting):**
+  - Diffuse: `diff_irrad = ssgi_rad_avg * gtgi_int + (diff_vox + diff_sky * mb_ao) * (1 - ssgi_mix)`.
+  - Specular: non-additive confidence mix `mix(vxr_and_sky, ssr_col * ssr_int, blend_c)`, modulated by
+    Lagarde 2014 specular occlusion.
+- Voxel cones already integrate occlusion. Do not multiply `diff_vox` by GTAO/AO a second time;
+  AO modulates `diff_sky` only.
 - Cone occlusion uses an opacity-conservative weight so thin voxelized walls (e.g. Cornell walls thinner
   than one voxel) fully block light; **unoccluded sky must not leak into interiors**.
-- Specular VXGI/SSR blending is a non-additive confidence mix that falls back to sky IBL, modulated by
-  specular occlusion; keep energy conservation.
 - Keep premultiplied radiance/opacity conventions consistent between voxelization, mip generation,
   cone tracing, and compositing.
 - Normals are unit length and point outward; the voxel grid is axis-aligned and measured in meters.
 
 ### Uniform layouts
 - `renderer/uniforms.rs` defines the CPU-side layouts; every shader declares a matching `Uniforms`
-  struct (e.g. `gi_params0 = (enabled, voxel_diffuse_intensity, voxel_specular_intensity,
-  voxel_bounce_strength)`, `cam_params = (exposure, tan(fov_y/2), near, output_is_srgb)`).
+  struct (e.g. `gi_params0 = (enabled, vox_diff, vox_spec, vox_bounce)`,
+  `gi_params3 = (spec_occ, voxel_center.xyz)`, `gi_params4 = (gtgi_int, gtgi_thick_scaled, gi_scale, 0)`,
+  `cam_params = (exposure, tan(fov_y/2), near_scaled, output_is_srgb)`).
 - Any uniform change MUST be mirrored in **all** shaders that declare it and on the Rust side, with
   matching offsets, sizes, and alignment (std140-style 16-byte vectors).
 

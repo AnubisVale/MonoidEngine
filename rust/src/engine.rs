@@ -100,6 +100,7 @@ impl Default for RenderSnapshot {
                 pos: PLAYER_START,
                 rot: Quat::IDENTITY,
                 camera: Camera::default(),
+                player_scale: 1.0,
             },
             skybox: Skybox::default(),
             gi: GlobalIllumination::default(),
@@ -759,6 +760,7 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
         // so rotating the view never swings the camera around an offset near the eyes.
         slot.camera.pos = crate::scene::camera_eye_from_feet_pivot(t.pos.into(), t.rot, slot.camera.camera.eye_height);
         slot.camera.rot = t.rot;
+        slot.camera.player_scale = crate::scene::player_scale_from_transform(t.scale.into());
     }
     slot.skybox = world.skyboxes().dense_of(world.skybox).map(|d| world.skyboxes().data[d])
         .or_else(|| world.skyboxes().data.first().copied()).unwrap_or_default();

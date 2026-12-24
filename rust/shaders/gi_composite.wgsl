@@ -26,7 +26,7 @@ struct Uniforms {
     gi_params1: vec4<f32>,     // x = voxel_world_extent, y = gtao_intensity, z = gtao_radius, w = bent_normal_strength
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
-    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness, zw = unused
+    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -70,7 +70,14 @@ fn studio_env(dir_in: vec3<f32>, rough: f32) -> vec3<f32> {
 }
 
 fn irradiance(n: vec3<f32>) -> vec3<f32> {
-    return studio_env(n, 1.0) * 0.55;
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    let c0 = studio_env(n, 1.0);
+    let c1 = studio_env(normalize(n * 0.7 + t * 0.714), 1.0);
+    let c2 = studio_env(normalize(n * 0.7 - t * 0.357 + b * 0.618), 1.0);
+    let c3 = studio_env(normalize(n * 0.7 - t * 0.357 - b * 0.618), 1.0);
+    return c0 * 0.40 + (c1 + c2 + c3) * 0.20;
 }
 
 fn env_brdf_ab(rough: f32, NoV: f32) -> vec2<f32> {
@@ -82,9 +89,9 @@ fn env_brdf_ab(rough: f32, NoV: f32) -> vec2<f32> {
 }
 
 fn linearize_depth(ndc_z: f32) -> f32 {
-    let near = max(u.cam_params.z, 1e-3);
+    let near = max(u.cam_params.z, 1e-5);
     let far = max(u.light_count.z, near * 2.0);
-    return (near * far) / max(far - ndc_z * (far - near), 1e-5);
+    return (near * far) / max(far - ndc_z * (far - near), 1e-7);
 }
 
 fn reconstruct_world_pos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -163,7 +170,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         var spec_acc = vec3<f32>(0.0);
         var w_sum = 0.0;
         var max_norm_match = 0.0;
-        let inv_lin_z = 1.0 / max(lin_z, 0.1);
+        let inv_lin_z = 1.0 / max(lin_z, 1e-5);
 
         for (var dy = 0; dy < 2; dy = dy + 1) {
             for (var dx = 0; dx < 2; dx = dx + 1) {
@@ -242,8 +249,9 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         let ab_coat = env_brdf_ab(cc_rough, NoV);
         let Fc_env = 0.04 * ab_coat.x + ab_coat.y;
         let coat_occ = clamp(pow(NoV + ao, exp2(-16.0 * cc_rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
-        let coat_ibl = studio_env(R, cc_rough) * Fc_env * u.sky_params.y * coat_occ;
-        indirect = indirect * (1.0 - cc * Fc_env) + coat_ibl * cc;
+        let coat_sky = studio_env(R, cc_rough) * u.sky_params.y * coat_occ;
+        let coat_rad = select(coat_sky, mix(gi_spec, coat_sky, smoothstep(0.35, 0.85, abs(cc_rough - rough))), u.gi_params0.x >= 0.5);
+        indirect = indirect * (1.0 - cc * Fc_env) + coat_rad * Fc_env * cc;
     }
 
     return vec4<f32>(direct + indirect, 1.0);

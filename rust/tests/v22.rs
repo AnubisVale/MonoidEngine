@@ -117,7 +117,7 @@ fn vxgi_is_strictly_single_bounce_with_direct_emissive_injection_and_shadowed_su
 fn vxgi_resolve_uses_consistent_radiance_units_and_no_double_ao() {
     let r = include_str!("../shaders/gi_resolve.wgsl");
     assert!(r.contains("let sky_fallback = studio_env(cd, 1.0) * ibl_scale;"), "sky fallback in radiance units");
-    assert!(r.contains("var diff_irrad = diff_vox + (diff_sky + gtgi_irrad) * mb_ao;"), "AO not applied twice to voxel bounce");
+    assert!(r.contains("let far_diff = diff_vox + diff_sky * mb_ao;"), "AO not applied twice to voxel bounce");
     assert!(r.contains("var occ = 0.0;"));
     assert!(r.contains("let a_occ = max(a_corr, a_raw * 0.92);"));
     assert!(r.contains("return vec4<f32>(acc, occ);"));

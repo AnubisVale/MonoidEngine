@@ -2,7 +2,7 @@
 
 use crate::engine::RenderSnapshot;
 use crate::mesh;
-use crate::scene::MAX_LIGHTS;
+use crate::scene::{GlobalIllumination, MAX_LIGHTS};
 use glam::{Mat4, Vec3};
 
 pub(super) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -80,6 +80,33 @@ pub struct UniformsData {
     pub eye: Vec3,
 }
 
+/// Compute the effective characteristic GI scale from the player's Transform scale and GlobalIllumination settings.
+/// Clamped to [1e-3, 1e3] so extreme micro/giant player proportions stay numerically stable.
+#[inline]
+pub fn compute_effective_gi_scale(player_scale: f32, gi: &GlobalIllumination) -> f32 {
+    let manual = if gi.gi_scale.is_finite() && gi.gi_scale > 0.0 { gi.gi_scale } else { 1.0 };
+    let base = if gi.scale_aware {
+        let ps = if player_scale.is_finite() && player_scale > 0.0 { player_scale } else { 1.0 };
+        ps * manual
+    } else {
+        manual
+    };
+    base.clamp(1e-3, 1e3)
+}
+
+/// Snap the 3D VXGI/VXR voxel volume center to 2-voxel world increments around the camera eye,
+/// preventing voxel shimmering/swimming as the player moves while keeping the volume centered on the player.
+#[inline]
+pub fn compute_snapped_voxel_center(eye: Vec3, eff_extent: f32) -> Vec3 {
+    let voxel_size = (eff_extent / VOXEL_DIM as f32).max(1e-5);
+    let snap = voxel_size * 2.0;
+    Vec3::new(
+        (eye.x / snap).round() * snap,
+        (eye.y / snap).round() * snap,
+        (eye.z / snap).round() * snap,
+    )
+}
+
 /// Build the GPU uniform block from the ECS snapshot (Camera, DirectionalLights, Skybox, GlobalIllumination).
 pub fn build_uniforms(
     snap: &RenderSnapshot,
@@ -99,15 +126,17 @@ pub fn build_uniforms(
     let fwd = (rot * Vec3::NEG_Z).normalize_or_zero();
     let up = rot * Vec3::Y;
     let view_m = Mat4::look_to_rh(eye, fwd, up);
+    let k = &snap.skybox;
+    let g = &snap.gi;
+    let gi_scale = compute_effective_gi_scale(snap.camera.player_scale, g);
+
     let fov = cam.fov_y_deg.clamp(20.0, 120.0);
-    let near = cam.near.max(1e-3);
-    let far = cam.far.max(near * 2.0);
+    // Scale near/far with gi_scale so far/near depth precision stays constant across extreme player scales.
+    let near = (cam.near.max(1e-3) * gi_scale).clamp(1e-5, 1000.0);
+    let far = (cam.far.max(cam.near * 2.0) * gi_scale).max(near * 2.0);
     let proj = Mat4::perspective_rh(fov.to_radians(), aspect, near, far);
     let vp = proj * view_m;
     let inv_vp = vp.inverse();
-
-    let k = &snap.skybox;
-    let g = &snap.gi;
     let mut lights_dir = [[0.0f32; 4]; MAX_LIGHTS];
     let mut lights_col = [[0.0f32; 4]; MAX_LIGHTS];
     let n = (snap.light_count as usize).min(MAX_LIGHTS);
@@ -152,19 +181,28 @@ pub fn build_uniforms(
             g.voxel_bounce_strength.clamp(0.0, 8.0),
         ],
         gi_params1: [
-            g.voxel_world_extent.clamp(2.0, 64.0),
+            (g.voxel_world_extent.clamp(2.0, 64.0) * gi_scale).clamp(2e-3, 64_000.0),
             g.gtao_intensity.max(0.0),
-            g.gtao_radius.clamp(0.05, 4.0),
+            (g.gtao_radius.clamp(0.05, 4.0) * gi_scale).clamp(5e-5, 4000.0),
             g.bent_normal_strength.clamp(0.0, 1.0),
         ],
         gi_params2: [
             g.ssr_intensity.max(0.0),
             g.ssr_max_roughness.clamp(0.05, 1.0),
-            g.ssr_thickness.clamp(0.01, 2.0),
+            (g.ssr_thickness.clamp(0.01, 2.0) * gi_scale).clamp(1e-5, 2000.0),
             g.ssr_border_fade.clamp(0.01, 0.45),
         ],
-        gi_params3: [g.specular_occlusion_strength.max(0.0), 0.0, 0.0, 0.0],
-        gi_params4: [g.gtgi_intensity.clamp(0.0, 4.0), g.gtgi_thickness.clamp(0.02, 2.0), 0.0, 0.0],
+        gi_params3: {
+            let eff_extent = (g.voxel_world_extent.clamp(2.0, 64.0) * gi_scale).clamp(2e-3, 64_000.0);
+            let vc = compute_snapped_voxel_center(eye, eff_extent);
+            [g.specular_occlusion_strength.max(0.0), vc.x, vc.y, vc.z]
+        },
+        gi_params4: [
+            g.gtgi_intensity.clamp(0.0, 8.0),
+            (g.gtgi_thickness.clamp(0.02, 2.0) * gi_scale).clamp(2e-5, 2000.0),
+            gi_scale,
+            0.0,
+        ],
     };
     UniformsData { uniforms: u, view_proj: vp, eye }
 }

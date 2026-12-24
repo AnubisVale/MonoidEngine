@@ -932,9 +932,9 @@ impl Renderer {
             core.scratch_meshes.clear();
             for (idx, inst) in snap.instances.iter().enumerate() {
                 let m = Mat4::from_cols_array_2d(&inst.model);
-                let sx = m.x_axis.truncate().length().max(0.02);
-                let sy = m.y_axis.truncate().length().max(0.02);
-                let sz = m.z_axis.truncate().length().max(0.02);
+                let sx = m.x_axis.truncate().length().max(1e-4);
+                let sy = m.y_axis.truncate().length().max(1e-4);
+                let sz = m.z_axis.truncate().length().max(1e-4);
                 let scales = [sx, sy, sz];
                 let mut rot_cols = m.to_cols_array_2d();
                 for c in 0..3 {
