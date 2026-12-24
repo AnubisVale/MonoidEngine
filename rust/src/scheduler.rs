@@ -11,6 +11,7 @@ use crate::ecs::{button_morph_system, button_raycast_system, character_controlle
     spinner_system, transform_matrix_system, Entity, World};
 use crate::input_state::InputFrame;
 use crate::tap_queue::Ray;
+use crate::ui::{ui_layout_system, ui_pointer_system, PointerEvent};
 use std::cell::UnsafeCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -256,6 +257,7 @@ impl ComponentMask {
     pub const RENDERABLE: ComponentMask = ComponentMask(1 << 5);
     pub const STRUCTURAL: ComponentMask = ComponentMask(1 << 6);
     pub const PARENTING: ComponentMask = ComponentMask(1 << 7);
+    pub const UI: ComponentMask = ComponentMask(1 << 8);
     pub const fn union(self, o: ComponentMask) -> ComponentMask { ComponentMask(self.0 | o.0) }
     pub const fn intersects(self, o: ComponentMask) -> bool { self.0 & o.0 != 0 }
 }
@@ -296,6 +298,7 @@ pub enum SystemId {
     Spinner,
     ButtonRaycast,
     ButtonMorph,
+    UiLayout,
     TransformMatrix,
     FlushCommands,
 }
@@ -368,6 +371,7 @@ impl Scheduler {
             (SystemId::Spinner, "spinner", SystemAccess::new(M::SPINNER, M::TRANSFORM)),
             (SystemId::ButtonRaycast, "button_raycast", SystemAccess::new(M::TRANSFORM, M::BUTTON)),
             (SystemId::ButtonMorph, "button_morph", SystemAccess::new(M(0), M::BUTTON)),
+            (SystemId::UiLayout, "ui_layout", SystemAccess::new(M::PARENTING | M::UI, M::UI | M::TRANSFORM)),
             (SystemId::TransformMatrix, "transform_matrix", SystemAccess::new(M::TRANSFORM | M::PARENTING, M::TRANSFORM)),
             (SystemId::FlushCommands, "flush_commands", SystemAccess::new(M(0), M::STRUCTURAL).with_temp_writes()),
         ]).expect("engine DAG is acyclic")
@@ -388,6 +392,12 @@ impl Scheduler {
                     }
                 }
                 SystemId::ButtonMorph => button_morph_system(ctx.dt, pool, &mut world.buttons),
+                SystemId::UiLayout => {
+                    if !ctx.pointer_events.is_empty() {
+                        ui_pointer_system(ctx.pointer_events, world);
+                    }
+                    ui_layout_system(pool, &mut world.transforms, &mut world.parenting, &world.canvases, &mut world.rects);
+                }
                 SystemId::TransformMatrix => transform_matrix_system(pool, &mut world.transforms, &mut world.parenting),
                 SystemId::FlushCommands => ctx.commands.flush(world),
             }
@@ -397,7 +407,7 @@ impl Scheduler {
 
 impl<'a> TickContext {
     pub fn new(num_workers: usize) -> TickContext {
-        TickContext { dt: 0.0, input: InputFrame::default(), rays: &[], commands: CommandBuffers::new(num_workers), button_hits: 0 }
+        TickContext { dt: 0.0, input: InputFrame::default(), rays: &[], pointer_events: &[], commands: CommandBuffers::new(num_workers), button_hits: 0 }
     }
 }
 
@@ -405,6 +415,7 @@ pub struct TickContext {
     pub dt: f32,
     pub input: InputFrame,
     pub rays: &'static [Ray],
+    pub pointer_events: &'static [PointerEvent],
     pub commands: CommandBuffers,
     pub button_hits: u32,
 }

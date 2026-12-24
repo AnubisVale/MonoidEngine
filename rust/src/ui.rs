@@ -1,0 +1,1118 @@
+//! In-world physical PBR + emission UI system (sparse-set SoA, Parenting-driven, depth-parallel).
+//! Zero stencils, zero unlit shaders, zero screenspace overlays: every panel, slider, button, and
+//! SDF text glyph is a real 3D entity in the ECS world shaded by the PBR + emission pipeline.
+
+use crate::ecs::{
+    sparse_lookup, sparse_set, Entity, ParentingStore, SendPtr, TransformStore, World, NONE,
+};
+use crate::font_sdf::{glyph_uv, CELL_H, CELL_W};
+use crate::scheduler::{BatchPool, BATCH_SIZE};
+use crate::tap_queue::Ray;
+use glam::{Mat4, Quat, Vec2, Vec3, Vec3A};
+use std::cell::UnsafeCell;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+// ------------------------------------------------------------------ Material params (ECS-driven)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaterialParam {
+    Metallic,
+    Roughness,
+    BaseHue,
+    Exposure,
+    LightAzimuth,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MaterialParams {
+    pub metallic: f32,
+    pub roughness: f32,
+    pub hue: f32,
+    pub base_color: [f32; 3], // linear RGB
+    pub exposure: f32,        // linear multiplier 0.30..3.00 (1.0 = neutral)
+    pub light_azimuth: f32,   // degrees 0..360
+    pub light_elevation: f32,
+    pub light_intensity: f32,
+    pub light_temp: f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub ior: f32,
+    pub ibl_intensity: f32,
+}
+
+#[inline]
+pub fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+pub fn hsv_to_linear_rgb(h: f32, sat: f32, v: f32) -> [f32; 3] {
+    let h = ((h % 360.0) + 360.0) % 360.0;
+    let c = v * sat;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h / 60.0) as i32 {
+        0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x),
+        3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m].map(srgb_to_linear)
+}
+
+impl Default for MaterialParams {
+    fn default() -> Self {
+        MaterialParams {
+            metallic: 1.0,
+            roughness: 0.22,
+            hue: 45.0,
+            base_color: hsv_to_linear_rgb(45.0, 0.75, 0.95),
+            exposure: 1.0,
+            light_azimuth: 35.0,
+            light_elevation: 40.0,
+            light_intensity: 3.0,
+            light_temp: 5600.0,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.1,
+            ior: 1.5,
+            ibl_intensity: 1.0,
+        }
+    }
+}
+
+impl MaterialParams {
+    pub fn get(&self, p: MaterialParam) -> f32 {
+        match p {
+            MaterialParam::Metallic => self.metallic,
+            MaterialParam::Roughness => self.roughness,
+            MaterialParam::BaseHue => self.hue,
+            MaterialParam::Exposure => self.exposure,
+            MaterialParam::LightAzimuth => self.light_azimuth,
+        }
+    }
+    pub fn set(&mut self, p: MaterialParam, v: f32) {
+        match p {
+            MaterialParam::Metallic => self.metallic = v.clamp(0.0, 1.0),
+            MaterialParam::Roughness => self.roughness = v.clamp(0.04, 1.0),
+            MaterialParam::BaseHue => {
+                self.hue = v.clamp(0.0, 360.0);
+                self.base_color = hsv_to_linear_rgb(self.hue, 0.75, 0.95);
+            }
+            MaterialParam::Exposure => self.exposure = v.clamp(0.30, 3.00),
+            MaterialParam::LightAzimuth => self.light_azimuth = v.clamp(0.0, 360.0),
+        }
+    }
+    pub fn apply_chrome(&mut self) {
+        self.metallic = 1.0;
+        self.roughness = 0.06;
+        self.hue = 210.0;
+        self.base_color = [0.92, 0.94, 0.97].map(srgb_to_linear);
+    }
+    pub fn apply_gold(&mut self) {
+        self.metallic = 1.0;
+        self.roughness = 0.18;
+        self.hue = 45.0;
+        self.base_color = [1.0, 0.766, 0.336].map(srgb_to_linear);
+    }
+    pub fn apply_matte(&mut self) {
+        self.metallic = 0.0;
+        self.roughness = 0.78;
+        self.hue = 195.0;
+        self.base_color = hsv_to_linear_rgb(195.0, 0.65, 0.85);
+    }
+    pub fn reset(&mut self) {
+        *self = MaterialParams::default();
+    }
+    pub fn format_value(p: MaterialParam, v: f32) -> String {
+        match p {
+            MaterialParam::Metallic | MaterialParam::Roughness | MaterialParam::Exposure => format!("{v:.2}"),
+            MaterialParam::BaseHue | MaterialParam::LightAzimuth => format!("{:.0}", v),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ GPU instance & hit target
+
+/// Per-quad instance uploaded to the PBR + emission UI pipeline (11 x Float32x4 = 176 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct UiInstance {
+    pub model: [[f32; 4]; 4],    // world matrix scaled to quad meters
+    pub color: [f32; 4],         // linear albedo RGB + alpha
+    pub emissive: [f32; 4],      // physical HDR emissive RGB + mode (0 = rounded rect SDF, 1 = SDF text)
+    pub pbr_params: [f32; 4],    // [metallic, roughness, corner_radius_px, border_width_px]
+    pub rect_size_uv: [f32; 4],  // [width_px, height_px, uv_min_x, uv_min_y]
+    pub uv_max_pos: [f32; 4],    // [uv_max_x, uv_max_y, canvas_center_x_px, canvas_center_y_px]
+    pub clip_rect: [f32; 4],     // [min_x, min_y, max_x, max_y] in Canvas local 2D px
+    pub border_color: [f32; 4],  // linear border albedo RGB + alpha
+}
+
+/// Compact world-space hit region published in RenderSnapshot so MainActivity can synchronously
+/// decide on ACTION_DOWN whether a finger hit a world-space UISlider or UIButton.
+#[derive(Clone, Copy, Debug)]
+pub struct UiHitTarget {
+    pub canvas_inv_world: Mat4,
+    pub canvas_size_px: [f32; 2],
+    pub pixels_per_unit: f32,
+    pub rect_px: [f32; 4], // [min_x, min_y, max_x, max_y] clipped
+}
+
+/// Ray vs Canvas plane intersection -> Canvas local 2D pixel coords (origin bottom-left) + ray t > 0.
+pub fn ray_to_canvas_px(ray: Ray, canvas_inv_world: Mat4, canvas_size_px: [f32; 2], ppu: f32) -> Option<(Vec2, f32)> {
+    let lo = canvas_inv_world.transform_point3(ray.0);
+    let ld = canvas_inv_world.transform_vector3(ray.1);
+    if ld.z.abs() < 1e-6 { return None; }
+    let t = -lo.z / ld.z;
+    if t <= 0.0 { return None; }
+    let hit = lo + ld * t;
+    let px = Vec2::new(
+        hit.x * ppu + canvas_size_px[0] * 0.5,
+        hit.y * ppu + canvas_size_px[1] * 0.5,
+    );
+    Some((px, t))
+}
+
+#[inline]
+pub fn rect_contains(r: [f32; 4], p: Vec2) -> bool {
+    p.x >= r[0] && p.x <= r[2] && p.y >= r[1] && p.y <= r[3]
+}
+
+#[inline]
+pub fn rect_intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+}
+
+pub fn hit_test_targets(ray: Ray, targets: &[UiHitTarget]) -> bool {
+    for t in targets {
+        if let Some((px, _)) = ray_to_canvas_px(ray, t.canvas_inv_world, t.canvas_size_px, t.pixels_per_unit) {
+            if rect_contains(t.rect_px, px) { return true; }
+        }
+    }
+    false
+}
+
+// ------------------------------------------------------------------ Lock-free PointerQueue (SPSC)
+
+#[derive(Clone, Copy, Debug)]
+pub enum PointerEvent {
+    Down(Ray),
+    Drag(Ray),
+    Up,
+}
+
+const PTR_CAP: usize = 64;
+
+struct PtrRing {
+    slots: [UnsafeCell<MaybeUninit<PointerEvent>>; PTR_CAP],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+unsafe impl Send for PtrRing {}
+unsafe impl Sync for PtrRing {}
+
+pub struct PointerProducer(Arc<PtrRing>);
+pub struct PointerConsumer(Arc<PtrRing>);
+unsafe impl Send for PointerProducer {}
+unsafe impl Send for PointerConsumer {}
+
+pub fn pointer_queue() -> (PointerProducer, PointerConsumer) {
+    let r = Arc::new(PtrRing {
+        slots: std::array::from_fn(|_| UnsafeCell::new(MaybeUninit::uninit())),
+        head: AtomicUsize::new(0),
+        tail: AtomicUsize::new(0),
+    });
+    (PointerProducer(r.clone()), PointerConsumer(r))
+}
+
+impl PointerProducer {
+    pub fn push(&self, ev: PointerEvent) -> bool {
+        let r = &*self.0;
+        let tail = r.tail.load(Ordering::Relaxed);
+        let head = r.head.load(Ordering::Acquire);
+        if tail.wrapping_sub(head) >= PTR_CAP { return false; }
+        unsafe { (*r.slots[tail & (PTR_CAP - 1)].get()).write(ev); }
+        r.tail.store(tail.wrapping_add(1), Ordering::Release);
+        true
+    }
+}
+
+impl PointerConsumer {
+    pub fn drain(&self, out: &mut Vec<PointerEvent>) {
+        out.clear();
+        let r = &*self.0;
+        let mut head = r.head.load(Ordering::Relaxed);
+        let tail = r.tail.load(Ordering::Acquire);
+        while head != tail {
+            out.push(unsafe { (*r.slots[head & (PTR_CAP - 1)].get()).assume_init() });
+            head = head.wrapping_add(1);
+        }
+        r.head.store(head, Ordering::Release);
+    }
+}
+
+// ------------------------------------------------------------------ Canvas (SoA)
+
+#[derive(Clone, Copy, Debug)]
+pub struct Canvas {
+    pub width_px: f32,
+    pub height_px: f32,
+    pub pixels_per_unit: f32,
+}
+impl Default for Canvas {
+    fn default() -> Self { Canvas { width_px: 640.0, height_px: 760.0, pixels_per_unit: 400.0 } }
+}
+
+#[derive(Default, Debug)]
+pub struct CanvasStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub entity: Vec<Entity>,
+    pub width_px: Vec<f32>,
+    pub height_px: Vec<f32>,
+    pub pixels_per_unit: Vec<f32>,
+}
+
+impl CanvasStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, c: Canvas) {
+        if let Some(d) = self.dense_of(e) {
+            self.entity[d] = e; self.width_px[d] = c.width_px; self.height_px[d] = c.height_px;
+            self.pixels_per_unit[d] = c.pixels_per_unit;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.entity.push(e);
+        self.width_px.push(c.width_px);
+        self.height_px.push(c.height_px);
+        self.pixels_per_unit.push(c.pixels_per_unit);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.entity.swap_remove(d);
+        self.width_px.swap_remove(d);
+        self.height_px.swap_remove(d);
+        self.pixels_per_unit.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ RectTransform (SoA)
+
+#[derive(Clone, Copy, Debug)]
+pub struct RectTransform {
+    pub anchor_min: Vec2,
+    pub anchor_max: Vec2,
+    pub pivot: Vec2,
+    pub anchored_pos: Vec2,
+    pub size_delta: Vec2,
+    pub z_layer: f32,
+    pub clips_children: bool,
+}
+impl Default for RectTransform {
+    fn default() -> Self {
+        RectTransform {
+            anchor_min: Vec2::splat(0.5),
+            anchor_max: Vec2::splat(0.5),
+            pivot: Vec2::splat(0.5),
+            anchored_pos: Vec2::ZERO,
+            size_delta: Vec2::new(100.0, 40.0),
+            z_layer: 0.0,
+            clips_children: false,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct RectTransformStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub entity: Vec<Entity>,
+    pub anchor_min: Vec<Vec2>,
+    pub anchor_max: Vec<Vec2>,
+    pub pivot: Vec<Vec2>,
+    pub anchored_pos: Vec<Vec2>,
+    pub size_delta: Vec<Vec2>,
+    pub z_layer: Vec<f32>,
+    pub clips_children: Vec<u8>,
+    // Resolved outputs (updated by ui_layout_system)
+    pub local_rect: Vec<[f32; 4]>,
+    pub clip_rect: Vec<[f32; 4]>,
+    pub children_clip_rect: Vec<[f32; 4]>,
+    pub canvas_entity: Vec<Entity>,
+}
+
+impl RectTransformStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, r: RectTransform) {
+        if let Some(d) = self.dense_of(e) {
+            self.entity[d] = e;
+            self.anchor_min[d] = r.anchor_min; self.anchor_max[d] = r.anchor_max;
+            self.pivot[d] = r.pivot; self.anchored_pos[d] = r.anchored_pos;
+            self.size_delta[d] = r.size_delta; self.z_layer[d] = r.z_layer;
+            self.clips_children[d] = r.clips_children as u8;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.entity.push(e);
+        self.anchor_min.push(r.anchor_min);
+        self.anchor_max.push(r.anchor_max);
+        self.pivot.push(r.pivot);
+        self.anchored_pos.push(r.anchored_pos);
+        self.size_delta.push(r.size_delta);
+        self.z_layer.push(r.z_layer);
+        self.clips_children.push(r.clips_children as u8);
+        self.local_rect.push([0.0; 4]);
+        self.clip_rect.push([0.0, 0.0, 1e6, 1e6]);
+        self.children_clip_rect.push([0.0, 0.0, 1e6, 1e6]);
+        self.canvas_entity.push(Entity::NULL);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.entity.swap_remove(d);
+        self.anchor_min.swap_remove(d);
+        self.anchor_max.swap_remove(d);
+        self.pivot.swap_remove(d);
+        self.anchored_pos.swap_remove(d);
+        self.size_delta.swap_remove(d);
+        self.z_layer.swap_remove(d);
+        self.clips_children.swap_remove(d);
+        self.local_rect.swap_remove(d);
+        self.clip_rect.swap_remove(d);
+        self.children_clip_rect.swap_remove(d);
+        self.canvas_entity.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ UIImage (SoA)
+
+#[derive(Clone, Copy, Debug)]
+pub struct UIImage {
+    pub color: [f32; 4],        // linear albedo RGB + alpha
+    pub emissive: [f32; 3],     // physical HDR emissive RGB
+    pub border_color: [f32; 4], // linear border albedo RGB + alpha
+    pub metallic: f32,
+    pub roughness: f32,
+    pub corner_radius: f32,
+    pub border_width: f32,
+}
+impl Default for UIImage {
+    fn default() -> Self {
+        UIImage {
+            color: [0.05, 0.06, 0.09, 0.92],
+            emissive: [0.0; 3],
+            border_color: [0.22, 0.28, 0.38, 0.95],
+            metallic: 0.15,
+            roughness: 0.25,
+            corner_radius: 12.0,
+            border_width: 2.0,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct UIImageStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub color: Vec<[f32; 4]>,
+    pub emissive: Vec<[f32; 3]>,
+    pub border_color: Vec<[f32; 4]>,
+    pub metallic: Vec<f32>,
+    pub roughness: Vec<f32>,
+    pub corner_radius: Vec<f32>,
+    pub border_width: Vec<f32>,
+}
+
+impl UIImageStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, img: UIImage) {
+        if let Some(d) = self.dense_of(e) {
+            self.color[d] = img.color; self.emissive[d] = img.emissive; self.border_color[d] = img.border_color;
+            self.metallic[d] = img.metallic; self.roughness[d] = img.roughness;
+            self.corner_radius[d] = img.corner_radius; self.border_width[d] = img.border_width;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.color.push(img.color);
+        self.emissive.push(img.emissive);
+        self.border_color.push(img.border_color);
+        self.metallic.push(img.metallic);
+        self.roughness.push(img.roughness);
+        self.corner_radius.push(img.corner_radius);
+        self.border_width.push(img.border_width);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.color.swap_remove(d);
+        self.emissive.swap_remove(d);
+        self.border_color.swap_remove(d);
+        self.metallic.swap_remove(d);
+        self.roughness.swap_remove(d);
+        self.corner_radius.swap_remove(d);
+        self.border_width.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ UIText (SoA)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug)]
+pub struct UIText {
+    pub text: String,
+    pub font_size: f32,
+    pub color: [f32; 4],
+    pub emissive: [f32; 3],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub align: TextAlign,
+}
+impl Default for UIText {
+    fn default() -> Self {
+        UIText {
+            text: String::new(),
+            font_size: 24.0,
+            color: [0.85, 0.90, 0.98, 1.0],
+            emissive: [0.55, 0.65, 0.85],
+            metallic: 0.1,
+            roughness: 0.3,
+            align: TextAlign::Left,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct UITextStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub text: Vec<String>,
+    pub font_size: Vec<f32>,
+    pub color: Vec<[f32; 4]>,
+    pub emissive: Vec<[f32; 3]>,
+    pub metallic: Vec<f32>,
+    pub roughness: Vec<f32>,
+    pub align: Vec<TextAlign>,
+}
+
+impl UITextStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, t: UIText) {
+        if let Some(d) = self.dense_of(e) {
+            self.text[d] = t.text; self.font_size[d] = t.font_size; self.color[d] = t.color;
+            self.emissive[d] = t.emissive; self.metallic[d] = t.metallic; self.roughness[d] = t.roughness;
+            self.align[d] = t.align;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.text.push(t.text);
+        self.font_size.push(t.font_size);
+        self.color.push(t.color);
+        self.emissive.push(t.emissive);
+        self.metallic.push(t.metallic);
+        self.roughness.push(t.roughness);
+        self.align.push(t.align);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.text.swap_remove(d);
+        self.font_size.swap_remove(d);
+        self.color.swap_remove(d);
+        self.emissive.swap_remove(d);
+        self.metallic.swap_remove(d);
+        self.roughness.swap_remove(d);
+        self.align.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ UISlider (SoA)
+
+#[derive(Clone, Copy, Debug)]
+pub struct UISlider {
+    pub min: f32,
+    pub max: f32,
+    pub value: f32,
+    pub target_param: MaterialParam,
+    pub fill_entity: Entity,
+    pub knob_entity: Entity,
+    pub value_text_entity: Entity,
+}
+
+#[derive(Default, Debug)]
+pub struct UISliderStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub entity: Vec<Entity>,
+    pub min: Vec<f32>,
+    pub max: Vec<f32>,
+    pub value: Vec<f32>,
+    pub target_param: Vec<MaterialParam>,
+    pub fill_entity: Vec<Entity>,
+    pub knob_entity: Vec<Entity>,
+    pub value_text_entity: Vec<Entity>,
+}
+
+impl UISliderStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, s: UISlider) {
+        if let Some(d) = self.dense_of(e) {
+            self.entity[d] = e; self.min[d] = s.min; self.max[d] = s.max;
+            self.value[d] = s.value.clamp(s.min, s.max); self.target_param[d] = s.target_param;
+            self.fill_entity[d] = s.fill_entity; self.knob_entity[d] = s.knob_entity;
+            self.value_text_entity[d] = s.value_text_entity;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.entity.push(e);
+        self.min.push(s.min);
+        self.max.push(s.max);
+        self.value.push(s.value.clamp(s.min, s.max));
+        self.target_param.push(s.target_param);
+        self.fill_entity.push(s.fill_entity);
+        self.knob_entity.push(s.knob_entity);
+        self.value_text_entity.push(s.value_text_entity);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.entity.swap_remove(d);
+        self.min.swap_remove(d);
+        self.max.swap_remove(d);
+        self.value.swap_remove(d);
+        self.target_param.swap_remove(d);
+        self.fill_entity.swap_remove(d);
+        self.knob_entity.swap_remove(d);
+        self.value_text_entity.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ UIButton (SoA)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UIButtonAction {
+    PresetChrome,
+    PresetGold,
+    PresetMatte,
+    ResetMaterial,
+    ToggleMorph,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct UIButton {
+    pub action: UIButtonAction,
+    pub image_entity: Entity,
+    pub base_color: [f32; 4],
+    pub base_emissive: [f32; 3],
+}
+
+#[derive(Default, Debug)]
+pub struct UIButtonStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub entity: Vec<Entity>,
+    pub action: Vec<UIButtonAction>,
+    pub pressed: Vec<u8>,
+    pub image_entity: Vec<Entity>,
+    pub base_color: Vec<[f32; 4]>,
+    pub base_emissive: Vec<[f32; 3]>,
+}
+
+impl UIButtonStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, b: UIButton) {
+        if let Some(d) = self.dense_of(e) {
+            self.entity[d] = e; self.action[d] = b.action; self.image_entity[d] = b.image_entity;
+            self.base_color[d] = b.base_color; self.base_emissive[d] = b.base_emissive;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.entity.push(e);
+        self.action.push(b.action);
+        self.pressed.push(0);
+        self.image_entity.push(b.image_entity);
+        self.base_color.push(b.base_color);
+        self.base_emissive.push(b.base_emissive);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.entity.swap_remove(d);
+        self.action.swap_remove(d);
+        self.pressed.swap_remove(d);
+        self.image_entity.swap_remove(d);
+        self.base_color.swap_remove(d);
+        self.base_emissive.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ Depth-parallel UI Layout System
+
+/// Local Z step per hierarchy depth (meters) so child layers sort cleanly in the depth buffer.
+pub const UI_DEPTH_Z_STEP: f32 = 0.003;
+
+/// Resolve every RectTransform top-down by Parenting depth in parallel on BatchPool,
+/// writing local_rect, inherited clip_rect, and each non-root element's local Transform.pos
+/// (keeping unit rot/scale so children never inherit non-uniform scale).
+pub fn ui_layout_system(
+    pool: &BatchPool,
+    transforms: &mut TransformStore,
+    parenting: &mut ParentingStore,
+    canvases: &CanvasStore,
+    rects: &mut RectTransformStore,
+) {
+    if rects.is_empty() && canvases.is_empty() { return; }
+    parenting.ensure_order(transforms);
+    let order = &parenting.ordered_transform_dense;
+    let porder = &parenting.ordered_parent_transform_dense;
+    let td_entities = &transforms.dense_entities;
+
+    let pos_ptr = SendPtr(transforms.pos.as_mut_ptr());
+    let rot_ptr = SendPtr(transforms.rot.as_mut_ptr());
+    let scale_ptr = SendPtr(transforms.scale.as_mut_ptr());
+
+    let local_rect_ptr = SendPtr(rects.local_rect.as_mut_ptr());
+    let clip_rect_ptr = SendPtr(rects.clip_rect.as_mut_ptr());
+    let children_clip_ptr = SendPtr(rects.children_clip_rect.as_mut_ptr());
+    let canvas_ent_ptr = SendPtr(rects.canvas_entity.as_mut_ptr());
+
+    let r_sparse = &rects.sparse;
+    let r_entity = &rects.entity;
+    let r_amin = &rects.anchor_min;
+    let r_amax = &rects.anchor_max;
+    let r_pivot = &rects.pivot;
+    let r_apos = &rects.anchored_pos;
+    let r_sdelta = &rects.size_delta;
+    let r_zlayer = &rects.z_layer;
+    let r_clips = &rects.clips_children;
+
+    for (level, lr) in parenting.level_ranges.iter().enumerate() {
+        let len = lr.len();
+        if len == 0 { continue; }
+        let base = lr.start;
+        pool.parallel_for_batches(len, BATCH_SIZE, &|_worker, range| {
+            for k in range {
+                let o = base + k;
+                let td = order[o] as usize;
+                let e_idx = td_entities[td];
+                let rd = match sparse_lookup(r_sparse, e_idx) { Some(d) => d, None => continue };
+
+                // Canvas root?
+                if let Some(cd) = sparse_lookup(&canvases.sparse, e_idx) {
+                    let full = [0.0, 0.0, canvases.width_px[cd], canvases.height_px[cd]];
+                    // SAFETY: each entity appears at most once in the level order.
+                    unsafe {
+                        *local_rect_ptr.get().add(rd) = full;
+                        *clip_rect_ptr.get().add(rd) = full;
+                        *children_clip_ptr.get().add(rd) = full;
+                        *canvas_ent_ptr.get().add(rd) = canvases.entity[cd];
+                    }
+                    continue;
+                }
+
+                // Child RectTransform: read parent's resolved rect & clip from strictly shallower level.
+                if level == 0 { continue; }
+                let pt = porder[o];
+                if pt == NONE { continue; }
+                let p_idx = td_entities[pt as usize];
+                let prd = match sparse_lookup(r_sparse, p_idx) { Some(d) => d, None => continue };
+
+                // SAFETY: parent is at depth < level, already finalized; child slot rd and td are unique.
+                unsafe {
+                    let parent_rect = *local_rect_ptr.get().add(prd);
+                    let parent_clip = *children_clip_ptr.get().add(prd);
+                    let canvas_e = *canvas_ent_ptr.get().add(prd);
+                    let ppu = canvases.dense_of(canvas_e).map(|cd| canvases.pixels_per_unit[cd]).unwrap_or(400.0);
+
+                    let pw = parent_rect[2] - parent_rect[0];
+                    let ph = parent_rect[3] - parent_rect[1];
+                    let amin = r_amin[rd];
+                    let amax = r_amax[rd];
+                    let piv = r_pivot[rd];
+                    let ax0 = parent_rect[0] + amin.x * pw;
+                    let ay0 = parent_rect[1] + amin.y * ph;
+                    let ax1 = parent_rect[0] + amax.x * pw;
+                    let ay1 = parent_rect[1] + amax.y * ph;
+
+                    let w = ((ax1 - ax0) + r_sdelta[rd].x).max(0.0);
+                    let h = ((ay1 - ay0) + r_sdelta[rd].y).max(0.0);
+                    let anchor_ref = Vec2::new(ax0 + (ax1 - ax0) * piv.x, ay0 + (ay1 - ay0) * piv.y);
+                    let piv_pos = anchor_ref + r_apos[rd];
+                    let min_x = piv_pos.x - piv.x * w;
+                    let min_y = piv_pos.y - piv.y * h;
+                    let my_rect = [min_x, min_y, min_x + w, min_y + h];
+
+                    let child_clip = if r_clips[rd] != 0 {
+                        rect_intersect(parent_clip, my_rect)
+                    } else {
+                        parent_clip
+                    };
+
+                    *local_rect_ptr.get().add(rd) = my_rect;
+                    *clip_rect_ptr.get().add(rd) = parent_clip;
+                    *children_clip_ptr.get().add(rd) = child_clip;
+                    *canvas_ent_ptr.get().add(rd) = canvas_e;
+
+                    // Local 3D offset relative to parent center in meters + depth Z step.
+                    let p_center = Vec2::new((parent_rect[0] + parent_rect[2]) * 0.5, (parent_rect[1] + parent_rect[3]) * 0.5);
+                    let m_center = Vec2::new(min_x + w * 0.5, min_y + h * 0.5);
+                    let dpx = m_center - p_center;
+                    *pos_ptr.get().add(td) = Vec3A::new(dpx.x / ppu, dpx.y / ppu, UI_DEPTH_Z_STEP + r_zlayer[rd] * 0.001);
+                    *rot_ptr.get().add(td) = Quat::IDENTITY;
+                    *scale_ptr.get().add(td) = Vec3A::ONE;
+                    let _ = r_entity[rd];
+                }
+            }
+        });
+    }
+}
+
+// ------------------------------------------------------------------ UI Pointer Interaction
+
+#[derive(Default, Debug)]
+pub struct UiPointerState {
+    pub active_slider: Option<Entity>,
+    pub pressed_button: Option<Entity>,
+}
+
+/// Sync a single slider's fill bar width, knob X position, and value text to its current value.
+pub fn sync_slider_visuals(world: &mut World, sd: usize) {
+    let min = world.ui_sliders.min[sd];
+    let max = world.ui_sliders.max[sd];
+    let val = world.ui_sliders.value[sd].clamp(min, max);
+    let param = world.ui_sliders.target_param[sd];
+    let fill_e = world.ui_sliders.fill_entity[sd];
+    let knob_e = world.ui_sliders.knob_entity[sd];
+    let text_e = world.ui_sliders.value_text_entity[sd];
+    let t = if (max - min).abs() > 1e-6 { ((val - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+
+    if let Some(fd) = world.rects.dense_of(fill_e) {
+        world.rects.anchor_max[fd].x = t;
+    }
+    if let Some(kd) = world.rects.dense_of(knob_e) {
+        world.rects.anchor_min[kd].x = t;
+        world.rects.anchor_max[kd].x = t;
+    }
+    if let Some(td) = world.ui_texts.dense_of(text_e) {
+        world.ui_texts.text[td] = MaterialParams::format_value(param, val);
+    }
+}
+
+/// Sync every UISlider in the world from `world.material`.
+pub fn sync_all_sliders_from_material(world: &mut World) {
+    let n = world.ui_sliders.len();
+    for sd in 0..n {
+        let param = world.ui_sliders.target_param[sd];
+        let v = world.material.get(param);
+        let lo = world.ui_sliders.min[sd];
+        let hi = world.ui_sliders.max[sd];
+        world.ui_sliders.value[sd] = v.clamp(lo, hi);
+        sync_slider_visuals(world, sd);
+    }
+}
+
+fn canvas_ray_hit(world: &World, canvas_e: Entity, ray: Ray) -> Option<(Vec2, f32)> {
+    let cd = world.canvases.dense_of(canvas_e)?;
+    let td = world.transforms.dense_of(canvas_e)?;
+    let inv = world.transforms.world_mat[td].inverse();
+    let sz = [world.canvases.width_px[cd], world.canvases.height_px[cd]];
+    let ppu = world.canvases.pixels_per_unit[cd];
+    ray_to_canvas_px(ray, inv, sz, ppu)
+}
+
+fn update_slider_from_ray(world: &mut World, slider_e: Entity, ray: Ray) {
+    let sd = match world.ui_sliders.dense_of(slider_e) { Some(d) => d, None => return };
+    let rd = match world.rects.dense_of(slider_e) { Some(d) => d, None => return };
+    let canvas_e = world.rects.canvas_entity[rd];
+    let rect = world.rects.local_rect[rd];
+    if let Some((px, _)) = canvas_ray_hit(world, canvas_e, ray) {
+        let w = (rect[2] - rect[0]).max(1.0);
+        let t = ((px.x - rect[0]) / w).clamp(0.0, 1.0);
+        let min = world.ui_sliders.min[sd];
+        let max = world.ui_sliders.max[sd];
+        let val = min + t * (max - min);
+        world.ui_sliders.value[sd] = val;
+        let param = world.ui_sliders.target_param[sd];
+        world.material.set(param, val);
+        sync_slider_visuals(world, sd);
+    }
+}
+
+fn apply_button_visual(world: &mut World, bd: usize, pressed: bool) {
+    world.ui_buttons.pressed[bd] = pressed as u8;
+    let img_e = world.ui_buttons.image_entity[bd];
+    let base_col = world.ui_buttons.base_color[bd];
+    let base_em = world.ui_buttons.base_emissive[bd];
+    if let Some(id) = world.ui_images.dense_of(img_e) {
+        if pressed {
+            world.ui_images.color[id] = [
+                (base_col[0] + 0.14).min(1.0),
+                (base_col[1] + 0.18).min(1.0),
+                (base_col[2] + 0.24).min(1.0),
+                base_col[3],
+            ];
+            world.ui_images.emissive[id] = [base_em[0] + 0.35, base_em[1] + 0.55, base_em[2] + 0.85];
+        } else {
+            world.ui_images.color[id] = base_col;
+            world.ui_images.emissive[id] = base_em;
+        }
+    }
+}
+
+fn execute_button_action(world: &mut World, action: UIButtonAction) {
+    match action {
+        UIButtonAction::PresetChrome => { world.material.apply_chrome(); sync_all_sliders_from_material(world); }
+        UIButtonAction::PresetGold => { world.material.apply_gold(); sync_all_sliders_from_material(world); }
+        UIButtonAction::PresetMatte => { world.material.apply_matte(); sync_all_sliders_from_material(world); }
+        UIButtonAction::ResetMaterial => { world.material.reset(); sync_all_sliders_from_material(world); }
+        UIButtonAction::ToggleMorph => {
+            for t in &mut world.buttons.toggled { *t ^= 1; }
+        }
+    }
+}
+
+/// Process queued world-space pointer events (Down / Drag / Up) against UISliders and UIButtons.
+pub fn ui_pointer_system(events: &[PointerEvent], world: &mut World) {
+    for &ev in events {
+        match ev {
+            PointerEvent::Down(ray) => {
+                // Release any previous pressed button visual.
+                if let Some(prev_b) = world.ui_pointer.pressed_button.take() {
+                    if let Some(bd) = world.ui_buttons.dense_of(prev_b) { apply_button_visual(world, bd, false); }
+                }
+                world.ui_pointer.active_slider = None;
+
+                // Test sliders first (with a small vertical padding for comfortable finger dragging).
+                let mut best_slider: Option<(f32, Entity)> = None;
+                for sd in 0..world.ui_sliders.len() {
+                    let e = world.ui_sliders.entity[sd];
+                    let rd = match world.rects.dense_of(e) { Some(d) => d, None => continue };
+                    let canvas_e = world.rects.canvas_entity[rd];
+                    let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                    let hit_r = [r[0] - 12.0, r[1] - 14.0, r[2] + 12.0, r[3] + 14.0];
+                    if let Some((px, t)) = canvas_ray_hit(world, canvas_e, ray) {
+                        if rect_contains(hit_r, px) && best_slider.map(|(bt, _)| t < bt).unwrap_or(true) {
+                            best_slider = Some((t, e));
+                        }
+                    }
+                }
+                if let Some((_, slider_e)) = best_slider {
+                    world.ui_pointer.active_slider = Some(slider_e);
+                    update_slider_from_ray(world, slider_e, ray);
+                    continue;
+                }
+
+                // Test buttons.
+                let mut best_btn: Option<(f32, Entity, usize)> = None;
+                for bd in 0..world.ui_buttons.len() {
+                    let e = world.ui_buttons.entity[bd];
+                    let rd = match world.rects.dense_of(e) { Some(d) => d, None => continue };
+                    let canvas_e = world.rects.canvas_entity[rd];
+                    let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                    if let Some((px, t)) = canvas_ray_hit(world, canvas_e, ray) {
+                        if rect_contains(r, px) && best_btn.map(|(bt, _, _)| t < bt).unwrap_or(true) {
+                            best_btn = Some((t, e, bd));
+                        }
+                    }
+                }
+                if let Some((_, btn_e, bd)) = best_btn {
+                    let action = world.ui_buttons.action[bd];
+                    apply_button_visual(world, bd, true);
+                    world.ui_pointer.pressed_button = Some(btn_e);
+                    execute_button_action(world, action);
+                }
+            }
+            PointerEvent::Drag(ray) => {
+                if let Some(slider_e) = world.ui_pointer.active_slider {
+                    update_slider_from_ray(world, slider_e, ray);
+                }
+            }
+            PointerEvent::Up => {
+                world.ui_pointer.active_slider = None;
+                if let Some(btn_e) = world.ui_pointer.pressed_button.take() {
+                    if let Some(bd) = world.ui_buttons.dense_of(btn_e) {
+                        apply_button_visual(world, bd, false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Snapshot collection (zero alloc steady-state)
+
+/// Populate `out_instances` (in back-to-front hierarchy depth order) and `out_targets` from the World.
+pub fn collect_ui_instances(
+    world: &World,
+    out_instances: &mut Vec<UiInstance>,
+    out_targets: &mut Vec<UiHitTarget>,
+) {
+    out_instances.clear();
+    out_targets.clear();
+    if world.rects.is_empty() { return; }
+
+    let order = &world.parenting.ordered_transform_dense;
+    let td_entities = &world.transforms.dense_entities;
+
+    for &td_u32 in order {
+        let td = td_u32 as usize;
+        if td >= world.transforms.len() { continue; }
+        let e_idx = td_entities[td];
+        let rd = match sparse_lookup(&world.rects.sparse, e_idx) { Some(d) => d, None => continue };
+        let canvas_e = world.rects.canvas_entity[rd];
+        let cd = match world.canvases.dense_of(canvas_e) { Some(d) => d, None => continue };
+        let ppu = world.canvases.pixels_per_unit[cd];
+        let rect = world.rects.local_rect[rd];
+        let clip = world.rects.clip_rect[rd];
+        let w_px = rect[2] - rect[0];
+        let h_px = rect[3] - rect[1];
+        if w_px <= 0.0 || h_px <= 0.0 { continue; }
+        let cx_px = (rect[0] + rect[2]) * 0.5;
+        let cy_px = (rect[1] + rect[3]) * 0.5;
+        let world_m = world.transforms.world_mat[td];
+
+        // UIImage -> 1 instanced rounded-rect SDF quad
+        if let Some(id) = sparse_lookup(&world.ui_images.sparse, e_idx) {
+            let quad_m = world_m * Mat4::from_scale(Vec3::new(w_px / ppu, h_px / ppu, 1.0));
+            let em = world.ui_images.emissive[id];
+            out_instances.push(UiInstance {
+                model: quad_m.to_cols_array_2d(),
+                color: world.ui_images.color[id],
+                emissive: [em[0], em[1], em[2], 0.0], // mode 0 = rounded rect SDF
+                pbr_params: [
+                    world.ui_images.metallic[id],
+                    world.ui_images.roughness[id],
+                    world.ui_images.corner_radius[id],
+                    world.ui_images.border_width[id],
+                ],
+                rect_size_uv: [w_px, h_px, 0.0, 0.0],
+                uv_max_pos: [1.0, 1.0, cx_px, cy_px],
+                clip_rect: clip,
+                border_color: world.ui_images.border_color[id],
+            });
+        }
+
+        // UIText -> 1 instanced SDF glyph quad per non-space character
+        if let Some(tid) = sparse_lookup(&world.ui_texts.sparse, e_idx) {
+            let txt = &world.ui_texts.text[tid];
+            if !txt.is_empty() {
+                let font_h = world.ui_texts.font_size[tid];
+                let glyph_w = font_h * (CELL_W as f32 / CELL_H as f32);
+                let advance = glyph_w * 0.78;
+                let n_chars = txt.chars().count();
+                let total_w = if n_chars == 0 { 0.0 } else { (n_chars - 1) as f32 * advance + glyph_w };
+                let start_x = match world.ui_texts.align[tid] {
+                    TextAlign::Left => rect[0] + glyph_w * 0.5,
+                    TextAlign::Center => cx_px - total_w * 0.5 + glyph_w * 0.5,
+                    TextAlign::Right => rect[2] - total_w + glyph_w * 0.5,
+                };
+                let em = world.ui_texts.emissive[tid];
+                let col = world.ui_texts.color[tid];
+                let met = world.ui_texts.metallic[tid];
+                let rgh = world.ui_texts.roughness[tid];
+
+                for (ci, ch) in txt.chars().enumerate() {
+                    if ch == ' ' { continue; }
+                    let gx_px = start_x + ci as f32 * advance;
+                    let gy_px = cy_px;
+                    let off_x = (gx_px - cx_px) / ppu;
+                    let off_y = (gy_px - cy_px) / ppu;
+                    let glyph_m = world_m
+                        * Mat4::from_translation(Vec3::new(off_x, off_y, 0.0005))
+                        * Mat4::from_scale(Vec3::new(glyph_w / ppu, font_h / ppu, 1.0));
+                    let (uv_min, uv_max) = glyph_uv(ch);
+                    out_instances.push(UiInstance {
+                        model: glyph_m.to_cols_array_2d(),
+                        color: col,
+                        emissive: [em[0], em[1], em[2], 1.0], // mode 1 = SDF text glyph
+                        pbr_params: [met, rgh, 0.0, 0.0],
+                        rect_size_uv: [glyph_w, font_h, uv_min[0], uv_min[1]],
+                        uv_max_pos: [uv_max[0], uv_max[1], gx_px, gy_px],
+                        clip_rect: clip,
+                        border_color: [0.0; 4],
+                    });
+                }
+            }
+        }
+    }
+
+    // Collect interactive hit targets (sliders + buttons) for synchronous ACTION_DOWN capture.
+    for sd in 0..world.ui_sliders.len() {
+        let e = world.ui_sliders.entity[sd];
+        if let Some(rd) = world.rects.dense_of(e) {
+            let canvas_e = world.rects.canvas_entity[rd];
+            if let (Some(cd), Some(ctd)) = (world.canvases.dense_of(canvas_e), world.transforms.dense_of(canvas_e)) {
+                let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                out_targets.push(UiHitTarget {
+                    canvas_inv_world: world.transforms.world_mat[ctd].inverse(),
+                    canvas_size_px: [world.canvases.width_px[cd], world.canvases.height_px[cd]],
+                    pixels_per_unit: world.canvases.pixels_per_unit[cd],
+                    rect_px: [r[0] - 12.0, r[1] - 14.0, r[2] + 12.0, r[3] + 14.0],
+                });
+            }
+        }
+    }
+    for bd in 0..world.ui_buttons.len() {
+        let e = world.ui_buttons.entity[bd];
+        if let Some(rd) = world.rects.dense_of(e) {
+            let canvas_e = world.rects.canvas_entity[rd];
+            if let (Some(cd), Some(ctd)) = (world.canvases.dense_of(canvas_e), world.transforms.dense_of(canvas_e)) {
+                let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                out_targets.push(UiHitTarget {
+                    canvas_inv_world: world.transforms.world_mat[ctd].inverse(),
+                    canvas_size_px: [world.canvases.width_px[cd], world.canvases.height_px[cd]],
+                    pixels_per_unit: world.canvases.pixels_per_unit[cd],
+                    rect_px: r,
+                });
+            }
+        }
+    }
+}

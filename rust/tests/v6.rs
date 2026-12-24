@@ -71,12 +71,13 @@ fn scheduler_engine_dag_order() {
     let order = s.order_names();
     println!("engine order: {order:?}");
     let pos = |n: &str| order.iter().position(|&x| x == n).unwrap();
-    assert_eq!(order.len(), 7);
+    assert_eq!(order.len(), 8);
     assert!(pos("input_ingest") < pos("character_controller"));
     assert!(pos("character_controller") < pos("transform_matrix"));
     assert!(pos("spinner") < pos("transform_matrix"));
     assert!(pos("button_raycast") < pos("button_morph"));
-    assert_eq!(pos("flush_commands"), 6);
+    assert!(pos("ui_layout") < pos("transform_matrix"));
+    assert_eq!(pos("flush_commands"), 7);
     // transitive reduction: no edge that is implied by a longer path
     for (i, n) in s.nodes.iter().enumerate() {
         for &d in &n.dependents {

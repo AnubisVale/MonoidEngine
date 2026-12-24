@@ -257,7 +257,7 @@ fn live_scene_has_parented_child_cube_and_publishes_both() {
     assert_eq!(w.renderables.len(), 2);
     assert_eq!(w.buttons.len(), 2);
     assert_eq!(w.spinners.len(), 2);
-    assert_eq!(PLAYER_START, Vec3::new(0.0, 0.0, 4.2));
+    assert_eq!(PLAYER_START, Vec3::new(0.0, 0.0, 4.4));
     assert_eq!(Vec3::from(w.transforms.get(s.player).unwrap().pos), PLAYER_START);
     let cd = w.transforms.dense_of(s.child_cube).unwrap();
     assert_eq!(w.transforms.pos[cd], Vec3A::new(1.65, 0.0, 0.0));

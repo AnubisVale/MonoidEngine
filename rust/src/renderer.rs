@@ -1,4 +1,6 @@
 use crate::engine::{InstanceData, RenderSnapshot};
+use crate::font_sdf::generate_sdf_atlas;
+use crate::ui::UiInstance;
 use crate::tap_queue::Ray;
 use crate::mesh::{self, MorphVertex as Vertex};
 use glam::{Mat4, Vec3};
@@ -122,10 +124,14 @@ pub struct Core {
     shader: wgpu::ShaderModule,
     pbr_pipe: Option<wgpu::RenderPipeline>,
     sky_pipe: Option<wgpu::RenderPipeline>,
+    ui_pipe: Option<wgpu::RenderPipeline>,
     pipe_format: Option<wgpu::TextureFormat>,
     cube: GpuMesh,
     instances: wgpu::Buffer,
     instance_capacity: usize,
+    ui_instances: wgpu::Buffer,
+    ui_instance_capacity: usize,
+    _font_tex: wgpu::Texture,
     pub backend_info: String,
 }
 
@@ -213,18 +219,67 @@ impl Renderer {
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let atlas = generate_sdf_atlas();
+        let font_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sdf font atlas"),
+            size: wgpu::Extent3d { width: atlas.width, height: atlas.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &font_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &atlas.data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(atlas.width), rows_per_image: Some(atlas.height) },
+            wgpu::Extent3d { width: atlas.width, height: atlas.height, depth_or_array_layers: 1 },
+        );
+        let font_view = font_tex.create_view(&Default::default());
+        let font_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sdf font sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
         let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            }],
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
         });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &bind_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&font_sampler) },
+            ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pbr.wgsl"),
@@ -238,6 +293,13 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let ui_instance_capacity = 256usize;
+        let ui_instances = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui pbr instances"),
+            size: (ui_instance_capacity * std::mem::size_of::<UiInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let backend = match info.backend {
             wgpu::Backend::Vulkan => "Vulkan",
             wgpu::Backend::Gl => "OpenGL ES",
@@ -247,8 +309,8 @@ impl Renderer {
         log::info!("pbrviz adapter: {} {:?} {:?}", info.name, info.backend, info.driver);
         self.core = Some(Core {
             adapter, device, queue, bind_layout, ubuf, bind, shader,
-            pbr_pipe: None, sky_pipe: None, pipe_format: None,
-            cube, instances, instance_capacity, backend_info,
+            pbr_pipe: None, sky_pipe: None, ui_pipe: None, pipe_format: None,
+            cube, instances, instance_capacity, ui_instances, ui_instance_capacity, _font_tex: font_tex, backend_info,
         });
         Ok(())
     }
@@ -359,8 +421,35 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        let ui_attrs = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4,
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
+            8 => Float32x4, 9 => Float32x4, 10 => Float32x4
+        ];
+        let ui_ibl = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<UiInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &ui_attrs,
+        };
+        let ui_targets = [Some(wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let ui = core.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui_pbr"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &core.shader, entry_point: Some("vs_ui"), compilation_options: Default::default(), buffers: &[ui_ibl] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::LessEqual, stencil: Default::default(), bias: Default::default() }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &core.shader, entry_point: Some("fs_ui"), compilation_options: Default::default(), targets: &ui_targets }),
+            multiview: None,
+            cache: None,
+        });
         core.pbr_pipe = Some(pbr);
         core.sky_pipe = Some(sky);
+        core.ui_pipe = Some(ui);
         core.pipe_format = Some(format);
     }
 
@@ -407,19 +496,20 @@ impl Renderer {
         let view_m = Mat4::look_to_rh(eye, fwd, up);
         let proj = Mat4::perspective_rh(45f32.to_radians(), aspect, 0.05, 200.0);
 
-        let az = st.light_azimuth.to_radians();
-        let el = st.light_elevation.to_radians();
+        let m = &snap.material;
+        let az = m.light_azimuth.to_radians();
+        let el = m.light_elevation.to_radians();
         let l = Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos());
-        let lc = kelvin_to_rgb(st.light_temp);
+        let lc = kelvin_to_rgb(m.light_temp);
 
         let u = Uniforms {
             view_proj: (proj * view_m).to_cols_array_2d(),
             cam_pos: [eye.x, eye.y, eye.z, t],
-            light_dir: [l.x, l.y, l.z, st.light_intensity],
+            light_dir: [l.x, l.y, l.z, m.light_intensity],
             light_color: [lc[0], lc[1], lc[2], 1.0],
-            base_color: [st.base_color[0], st.base_color[1], st.base_color[2], 1.0],
-            mat: [st.metallic, st.roughness, st.clearcoat, st.clearcoat_roughness],
-            misc: [st.ior, st.exposure, st.ibl_intensity, 0.0],
+            base_color: [m.base_color[0], m.base_color[1], m.base_color[2], 1.0],
+            mat: [m.metallic, m.roughness, m.clearcoat, m.clearcoat_roughness],
+            misc: [m.ior, m.exposure.max(0.05).log2(), m.ibl_intensity, 0.0],
             misc2: [0.0, 1.0, if s.srgb { 1.0 } else { 0.0 }, 1.0],
             cam_fwd: [fwd.x, fwd.y, fwd.z, aspect],
         };
@@ -441,6 +531,19 @@ impl Renderer {
         }
         if count > 0 {
             core.queue.write_buffer(&core.instances, 0, bytemuck::cast_slice(&snap.instances));
+        }
+        let ui_count = snap.ui_instances.len();
+        if ui_count > core.ui_instance_capacity {
+            core.ui_instance_capacity = ui_count.next_power_of_two();
+            core.ui_instances = core.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ui pbr instances"),
+                size: (core.ui_instance_capacity * std::mem::size_of::<UiInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if ui_count > 0 {
+            core.queue.write_buffer(&core.ui_instances, 0, bytemuck::cast_slice(&snap.ui_instances));
         }
 
         let mut enc = core.device.create_command_encoder(&Default::default());
@@ -470,6 +573,12 @@ impl Renderer {
                 rp.set_index_buffer(core.cube.ib.slice(..), wgpu::IndexFormat::Uint32);
                 rp.set_vertex_buffer(1, core.instances.slice(..));
                 rp.draw_indexed(0..core.cube.count, 0, 0..count);
+            }
+            let ui_n = snap.ui_instances.len() as u32;
+            if let (Some(p), true) = (&core.ui_pipe, ui_n > 0) {
+                rp.set_pipeline(p);
+                rp.set_vertex_buffer(0, core.ui_instances.slice(..));
+                rp.draw(0..6, 0..ui_n);
             }
         }
         core.queue.submit(Some(enc.finish()));

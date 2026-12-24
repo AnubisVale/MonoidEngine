@@ -14,9 +14,10 @@ public final class NativeBridge {
     public static native void nativeOnMoveAxes(long h, float x, float y);
     public static native void nativeOnLookDelta(long h, float yawRad, float pitchRad);
     public static native void nativeResetPlayer(long h);
-    public static native void nativeSetParam(long h, int id, float v);
-    public static native float nativeGetParam(long h, int id);
     public static native String nativeGetBackendInfo(long h);
     public static native void nativeOnTap(long h, float x, float y);
+    public static native boolean nativeOnPointerDown(long h, float x, float y);
+    public static native void nativeOnPointerDrag(long h, float x, float y);
+    public static native void nativeOnPointerUp(long h);
     public static native void nativeSetPaused(long h, boolean paused);
 }

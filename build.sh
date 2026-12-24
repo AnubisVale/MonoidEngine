@@ -15,7 +15,7 @@ cd $OUT && cp base.apk unsigned.apk && zip -q -r unsigned.apk classes.dex lib
 KS=$ROOT/pbrviz-release.keystore
 [ -f $KS ] || keytool -genkeypair -keystore $KS -alias pbrviz -keyalg RSA -keysize 2048 -validity 10000 -storepass pbrviz123 -keypass pbrviz123 -dname "CN=PBR Visualizer" >/dev/null 2>&1
 $BT/zipalign -f -p 4 unsigned.apk aligned.apk
-$BT/apksigner sign --ks $KS --ks-pass pass:pbrviz123 --out $ROOT/../pbr-visualizer-wgpu-v7.apk aligned.apk
-$BT/apksigner verify --verbose --print-certs $ROOT/../pbr-visualizer-wgpu-v7.apk | head -5
-unzip -l $ROOT/../pbr-visualizer-wgpu-v7.apk
-ls -la $ROOT/../pbr-visualizer-wgpu-v7.apk
+$BT/apksigner sign --ks $KS --ks-pass pass:pbrviz123 --out $ROOT/../pbr-visualizer-wgpu-v8.apk aligned.apk
+$BT/apksigner verify --verbose --print-certs $ROOT/../pbr-visualizer-wgpu-v8.apk | head -5
+unzip -l $ROOT/../pbr-visualizer-wgpu-v8.apk
+ls -la $ROOT/../pbr-visualizer-wgpu-v8.apk

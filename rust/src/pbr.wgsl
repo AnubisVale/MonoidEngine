@@ -12,6 +12,8 @@ struct Uniforms {
     cam_fwd: vec4<f32>,      // xyz camera forward, w = aspect (w/h)
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var t_font: texture_2d<f32>;
+@group(0) @binding(2) var s_font: sampler;
 
 const PI: f32 = 3.14159265359;
 
@@ -182,12 +184,81 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
-fn finish(hdr: vec3<f32>) -> vec4<f32> {
+fn finish_alpha(hdr: vec3<f32>, alpha: f32) -> vec4<f32> {
     var c = aces(hdr * exp2(u.misc.y));
     if (u.misc2.z < 0.5) {
         c = linear_to_srgb(c);
     }
-    return vec4<f32>(c, 1.0);
+    return vec4<f32>(c, alpha);
+}
+fn finish(hdr: vec3<f32>) -> vec4<f32> {
+    return finish_alpha(hdr, 1.0);
+}
+
+// Shared physical Cook-Torrance GGX + clearcoat + 3-light studio rig + Karis split-sum HDR IBL.
+// Used by BOTH 3D meshes (fs_main) and in-world UI elements / SDF glyphs (fs_ui): zero unlit shaders.
+fn eval_pbr(N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough_in: f32, cc: f32, cc_rough_in: f32) -> vec3<f32> {
+    let rough = clamp(rough_in, 0.04, 1.0);
+    let cc_rough = clamp(cc_rough_in, 0.04, 1.0);
+    let ior = clamp(u.misc.x, 1.0, 2.5);
+    let fd = (ior - 1.0) / (ior + 1.0);
+    let dielectric_f0 = fd * fd;
+    let F0 = mix(vec3<f32>(dielectric_f0), albedo, metallic);
+    let diffuse_color = albedo * (1.0 - metallic);
+
+    let NoV = clamp(dot(N, V), 1e-4, 1.0);
+    let a = rough * rough;
+    let R = reflect(-V, N);
+
+    var direct = vec3<f32>(0.0);
+    let L = normalize(u.light_dir.xyz);
+    let key_col = u.light_color.rgb * u.light_dir.w;
+    let fill_dir = normalize(vec3<f32>(-L.x, 0.35, -L.z) + vec3<f32>(0.0, 0.0, 0.001));
+    let rim_dir = normalize(-L + vec3<f32>(0.0, 0.6, 0.0) - V * 0.3);
+
+    var lights_dir = array<vec3<f32>, 3>(L, fill_dir, rim_dir);
+    var lights_col = array<vec3<f32>, 3>(
+        key_col,
+        vec3<f32>(0.55, 0.65, 0.85) * u.misc2.w * 0.35,
+        vec3<f32>(0.8, 0.85, 1.0) * u.misc2.w * 0.6);
+
+    for (var k = 0; k < 3; k = k + 1) {
+        let Lk = lights_dir[k];
+        let NoL = clamp(dot(N, Lk), 0.0, 1.0);
+        if (NoL <= 0.0) { continue; }
+        let H = normalize(V + Lk);
+        let NoH = clamp(dot(N, H), 0.0, 1.0);
+        let VoH = clamp(dot(V, H), 0.0, 1.0);
+        let D = D_GGX(NoH, a);
+        let Vis = V_SmithGGXCorrelated(NoV, NoL, a);
+        let F = F_Schlick3(F0, VoH);
+        let spec = D * Vis * F;
+        let diff = diffuse_color / PI;
+        var c = (diff * (vec3<f32>(1.0) - F) + spec) * lights_col[k] * NoL;
+        if (cc > 0.0) {
+            let acc = cc_rough * cc_rough;
+            let Dc = D_GGX(NoH, acc);
+            let Vc = V_SmithGGXCorrelated(NoV, NoL, acc);
+            let Fc = F_Schlick1(0.04, VoH);
+            let coat = cc * Fc;
+            c = c * (1.0 - coat) + vec3<f32>(Dc * Vc * coat) * lights_col[k] * NoL;
+        }
+        direct = direct + c;
+    }
+
+    let ibl_i = u.misc.z;
+    let env_spec = studio_env(R, rough);
+    let brdf = env_brdf(F0, rough, NoV);
+    let spec_ibl = env_spec * brdf;
+    let kD = (vec3<f32>(1.0) - F_Schlick3(F0, NoV)) * (1.0 - metallic);
+    let diff_ibl = irradiance(N) * albedo * kD;
+    var ibl = (spec_ibl + diff_ibl) * ibl_i;
+    if (cc > 0.0) {
+        let Fc = F_Schlick1(0.04, NoV) * cc;
+        let coat_ibl = studio_env(R, cc_rough) * env_brdf_scalar(0.04, cc_rough, NoV) * ibl_i;
+        ibl = ibl * (1.0 - Fc) + coat_ibl * cc;
+    }
+    return direct + ibl;
 }
 
 @fragment
@@ -335,4 +406,124 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
         col = vec3<f32>(g, g, g * 1.08);
     }
     return finish(col);
+}
+
+
+// ---------------- In-World Physical PBR + Emission UI (zero stencils, zero unlit) ----------------
+struct UiInst {
+    @location(0) m0: vec4<f32>,
+    @location(1) m1: vec4<f32>,
+    @location(2) m2: vec4<f32>,
+    @location(3) m3: vec4<f32>,
+    @location(4) color: vec4<f32>,        // linear albedo + alpha
+    @location(5) emissive: vec4<f32>,     // HDR emissive rgb + mode (0 = rounded rect SDF, 1 = SDF glyph)
+    @location(6) pbr_params: vec4<f32>,   // [metallic, roughness, corner_radius_px, border_width_px]
+    @location(7) rect_size_uv: vec4<f32>, // [width_px, height_px, uv_min_x, uv_min_y]
+    @location(8) uv_max_pos: vec4<f32>,   // [uv_max_x, uv_max_y, canvas_cx_px, canvas_cy_px]
+    @location(9) clip_rect: vec4<f32>,    // [min_x, min_y, max_x, max_y] in Canvas local 2D px
+    @location(10) border_color: vec4<f32>,
+};
+
+struct UiOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) local_uv: vec2<f32>,
+    @location(3) canvas_px: vec2<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) emissive: vec4<f32>,
+    @location(6) pbr_params: vec4<f32>,
+    @location(7) rect_size_uv: vec4<f32>,
+    @location(8) uv_max_pad: vec4<f32>,
+    @location(9) clip_rect: vec4<f32>,
+    @location(10) border_color: vec4<f32>,
+};
+
+@vertex
+fn vs_ui(@builtin(vertex_index) vi: u32, inst: UiInst) -> UiOut {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(-0.5, -0.5),
+        vec2<f32>( 0.5, -0.5),
+        vec2<f32>( 0.5,  0.5),
+        vec2<f32>(-0.5, -0.5),
+        vec2<f32>( 0.5,  0.5),
+        vec2<f32>(-0.5,  0.5),
+    );
+    let q = quad[vi];
+    let uv = q + vec2<f32>(0.5, 0.5);
+    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    let wp = model * vec4<f32>(q.x, q.y, 0.0, 1.0);
+    let lin = mat3x3<f32>(inst.m0.xyz, inst.m1.xyz, inst.m2.xyz);
+
+    var o: UiOut;
+    o.clip = u.view_proj * wp;
+    o.world_pos = wp.xyz;
+    o.normal = normalize(cofactor3(lin) * vec3<f32>(0.0, 0.0, 1.0));
+    o.local_uv = uv;
+    o.canvas_px = inst.uv_max_pos.zw + q * inst.rect_size_uv.xy;
+    o.color = inst.color;
+    o.emissive = inst.emissive;
+    o.pbr_params = inst.pbr_params;
+    o.rect_size_uv = inst.rect_size_uv;
+    o.uv_max_pad = inst.uv_max_pos;
+    o.clip_rect = inst.clip_rect;
+    o.border_color = inst.border_color;
+    return o;
+}
+
+@fragment
+fn fs_ui(i: UiOut, @builtin(front_facing) ff: bool) -> @location(0) vec4<f32> {
+    // Sample SDF font atlas in uniform control flow before any discard/branching.
+    let glyph_uv = mix(i.rect_size_uv.zw, i.uv_max_pad.xy, vec2<f32>(i.local_uv.x, 1.0 - i.local_uv.y));
+    let sdf_tex = textureSample(t_font, s_font, glyph_uv).r;
+    let sdf_fw = max(fwidth(sdf_tex) * 0.75, 0.03);
+
+    // Analytic Canvas-space clipping (zero stencils) with 1px smooth anti-aliased edge.
+    let p = i.canvas_px;
+    let cr = i.clip_rect;
+    let clip_dist = max(max(cr.x - p.x, p.x - cr.z), max(cr.y - p.y, p.y - cr.w));
+    let clip_alpha = 1.0 - smoothstep(-0.5, 0.5, clip_dist);
+
+    // Rounded-rect SDF (nine-slice replacement) computed in pixel space.
+    let sz = i.rect_size_uv.xy;
+    let q = (i.local_uv - vec2<f32>(0.5, 0.5)) * sz;
+    let half_sz = sz * 0.5;
+    let radius = min(i.pbr_params.z, min(half_sz.x, half_sz.y));
+    let d_vec = abs(q) - (half_sz - vec2<f32>(radius));
+    let box_dist = length(max(d_vec, vec2<f32>(0.0))) + min(max(d_vec.x, d_vec.y), 0.0) - radius;
+    let box_aa = max(fwidth(box_dist), 0.5);
+
+    var albedo = i.color.rgb;
+    var alpha = 0.0;
+    var emissive = i.emissive.rgb;
+
+    if (i.emissive.w < 0.5) {
+        // Mode 0: Rounded-rect SDF / nine-slice panel, track, knob, or button
+        let shape_a = 1.0 - smoothstep(-box_aa, box_aa, box_dist);
+        let bw = i.pbr_params.w;
+        var base_a = i.color.a;
+        if (bw > 0.0) {
+            let border_t = smoothstep(-bw - box_aa, -bw + box_aa, box_dist);
+            albedo = mix(albedo, i.border_color.rgb, border_t * i.border_color.a);
+            base_a = mix(base_a, max(base_a, i.border_color.a), border_t);
+            emissive = emissive * (1.0 - border_t * 0.5);
+        }
+        alpha = base_a * shape_a * clip_alpha;
+    } else {
+        // Mode 1: SDF text glyph
+        let glyph_a = smoothstep(0.5 - sdf_fw, 0.5 + sdf_fw, sdf_tex);
+        alpha = i.color.a * glyph_a * clip_alpha;
+    }
+
+    if (alpha < 0.01) {
+        discard;
+    }
+
+    let V = normalize(u.cam_pos.xyz - i.world_pos);
+    var N = normalize(i.normal);
+    if (!ff) { N = -N; }
+
+    // Physical PBR shading + physical HDR emissive radiance -> ACES tone mapping.
+    let pbr = eval_pbr(N, V, albedo, i.pbr_params.x, i.pbr_params.y, 0.0, 0.1);
+    return finish_alpha(pbr + emissive, alpha);
 }

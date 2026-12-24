@@ -6,6 +6,8 @@ pub mod engine;
 pub mod tap_queue;
 pub mod input_state;
 pub mod scheduler;
+pub mod font_sdf;
+pub mod ui;
 
 #[cfg(target_os = "android")]
 mod android;

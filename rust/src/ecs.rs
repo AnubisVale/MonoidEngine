@@ -7,6 +7,7 @@ use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec3A};
 use crate::input_state::InputFrame;
 use crate::scheduler::{BatchPool, BATCH_SIZE};
 use crate::mesh;
+use crate::ui::{Canvas, CanvasStore, MaterialParams, RectTransform, RectTransformStore, UIButton, UIButtonStore, UIImage, UIImageStore, UISlider, UISliderStore, UIText, UITextStore, UiPointerState};
 
 pub const NONE: u32 = u32::MAX;
 /// Below this many elements systems run sequentially (no thread-spawn overhead).
@@ -240,12 +241,12 @@ impl SpinnerStore {
 
 /// Raw pointer wrapper allowing disjoint chunk writes from scoped threads.
 #[derive(Copy, Clone)]
-struct SendPtr<T>(*mut T);
+pub(crate) struct SendPtr<T>(pub(crate) *mut T);
 unsafe impl<T> Send for SendPtr<T> {}
 unsafe impl<T> Sync for SendPtr<T> {}
 impl<T> SendPtr<T> {
     /// Returns the raw pointer (a method call captures the whole wrapper, keeping it alive in closures).
-    fn get(&self) -> *mut T { self.0 }
+    pub(crate) fn get(&self) -> *mut T { self.0 }
 }
 
 // ---------------------------------------------------------------- Systems
@@ -329,6 +330,14 @@ pub struct World {
     pub controllers: CharacterControllerStore,
     pub renderables: RenderableStore,
     pub parenting: ParentingStore,
+    pub canvases: CanvasStore,
+    pub rects: RectTransformStore,
+    pub ui_images: UIImageStore,
+    pub ui_texts: UITextStore,
+    pub ui_sliders: UISliderStore,
+    pub ui_buttons: UIButtonStore,
+    pub material: MaterialParams,
+    pub ui_pointer: UiPointerState,
     pub player: Entity,
 }
 
@@ -344,6 +353,12 @@ impl World {
         self.renderables.remove(e);
         let had_i = self.inputs.remove(e);
         self.controllers.remove(e);
+        self.canvases.remove(e);
+        self.rects.remove(e);
+        self.ui_images.remove(e);
+        self.ui_texts.remove(e);
+        self.ui_sliders.remove(e);
+        self.ui_buttons.remove(e);
         if had_t { self.spinners.relink(&self.transforms); self.buttons.relink(&self.transforms); self.renderables.relink(&self.transforms); }
         if had_t || had_i { self.controllers.relink(&self.transforms, &self.inputs); }
         true
@@ -407,6 +422,37 @@ impl World {
         r
     }
 
+    pub fn insert_canvas(&mut self, e: Entity, c: Canvas) {
+        if !self.entities.is_alive(e) { return; }
+        self.canvases.insert(e, c);
+        if self.rects.dense_of(e).is_none() {
+            self.rects.insert(e, RectTransform {
+                anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
+                anchored_pos: Vec2::ZERO, size_delta: Vec2::new(c.width_px, c.height_px),
+                z_layer: 0.0, clips_children: true,
+            });
+        }
+    }
+    pub fn insert_rect(&mut self, e: Entity, r: RectTransform) {
+        if !self.entities.is_alive(e) { return; }
+        self.rects.insert(e, r);
+    }
+    pub fn insert_ui_image(&mut self, e: Entity, img: UIImage) {
+        if !self.entities.is_alive(e) { return; }
+        self.ui_images.insert(e, img);
+    }
+    pub fn insert_ui_text(&mut self, e: Entity, t: UIText) {
+        if !self.entities.is_alive(e) { return; }
+        self.ui_texts.insert(e, t);
+    }
+    pub fn insert_ui_slider(&mut self, e: Entity, s: UISlider) {
+        if !self.entities.is_alive(e) { return; }
+        self.ui_sliders.insert(e, s);
+    }
+    pub fn insert_ui_button(&mut self, e: Entity, b: UIButton) {
+        if !self.entities.is_alive(e) { return; }
+        self.ui_buttons.insert(e, b);
+    }
     pub fn insert_button(&mut self, e: Entity, b: Button) {
         if !self.entities.is_alive(e) { return; }
         self.buttons.insert(e, b, &self.transforms);
@@ -587,7 +633,12 @@ impl Default for World {
         World {
             entities: EntityPool::default(), transforms: TransformStore::default(), spinners: SpinnerStore::default(),
             buttons: ButtonStore::default(), inputs: UserInputStore::default(), controllers: CharacterControllerStore::default(),
-            renderables: RenderableStore::default(), parenting: ParentingStore::default(), player: Entity::INVALID,
+            renderables: RenderableStore::default(), parenting: ParentingStore::default(),
+            canvases: CanvasStore::default(), rects: RectTransformStore::default(),
+            ui_images: UIImageStore::default(), ui_texts: UITextStore::default(),
+            ui_sliders: UISliderStore::default(), ui_buttons: UIButtonStore::default(),
+            material: MaterialParams::default(), ui_pointer: UiPointerState::default(),
+            player: Entity::INVALID,
         }
     }
 }
