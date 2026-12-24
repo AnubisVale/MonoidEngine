@@ -2,13 +2,21 @@
 rust/target/
 android/build/
 build/
+target/
+debug/
 *.apk
 *.idsig
 *.dex
 *.class
 *.so
 *.o
+*.pdb
 
 # Signing keys & local secrets
 *.keystore
 *.jks
+
+# Rust tooling artifacts
+**/*.rs.bk
+**/mutants.out*/
+rustc-ice-*.txt
