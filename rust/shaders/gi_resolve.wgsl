@@ -129,7 +129,10 @@ fn multi_bounce_ao(ao: f32, albedo: vec3<f32>) -> vec3<f32> {
     return max(vec3<f32>(ao), ((ao * a + b) * ao + c) * ao);
 }
 
-// Crassin 2011 Voxel Cone Trace with Beer-Lambert step-size opacity correction & IGN jitter
+// Crassin 2011 Voxel Cone Trace with Beer-Lambert step-size opacity correction & IGN jitter.
+// Returns (radiance.rgb, occlusion). Radiance uses the energy-preserving step correction;
+// occlusion uses an opacity-conservative weight (never thinner than the stored voxel opacity)
+// so thin voxelized walls (Cornell walls are < 1 voxel thick) fully block sky leaking indoors.
 fn trace_voxel_cone(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -141,7 +144,9 @@ fn trace_voxel_cone(
     jitter: f32,
     t_start_mult: f32,
 ) -> vec4<f32> {
-    var acc = vec4<f32>(0.0);
+    var acc = vec3<f32>(0.0);
+    var alpha = 0.0;
+    var occ = 0.0;
     // Clear the emitter's own voxel shell with subtle IGN jitter to eliminate slice banding
     var t = t_start_mult * voxel_size * (0.85 + 0.30 * jitter);
     let max_t = extent * 0.85;
@@ -149,7 +154,7 @@ fn trace_voxel_cone(
     let inv_voxel_size = 1.0 / voxel_size;
 
     for (var s = 0; s < max_steps; s = s + 1) {
-        if (acc.a >= 0.96 || t > max_t) { break; }
+        if (occ >= 0.985 || t > max_t) { break; }
         let diameter = max(voxel_size, 2.0 * tan_half_angle * t);
         let mip = clamp(log2(max(1.0, diameter * inv_voxel_size)), 0.0, 5.0);
         let pos = origin + dir * t;
@@ -157,18 +162,21 @@ fn trace_voxel_cone(
         if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) {
             break;
         }
-        let dt = max(voxel_size * 0.75, diameter * 0.65);
+        // Finer steps (0.5 diameter) reduce slice banding on glossy reflections.
+        let dt = max(voxel_size * 0.5, diameter * 0.5);
         let samp = textureSampleLevel(t_voxel, s_linear, uvw, mip);
         // Beer-Lambert step-size opacity correction: alpha_corr = 1 - (1 - a)^(dt / diameter)
         let ratio = dt / diameter;
         let a_raw = clamp(samp.a, 0.0, 0.999);
         let a_corr = 1.0 - pow(1.0 - a_raw, ratio);
         let rad_corr = select(vec3<f32>(0.0), samp.rgb * (a_corr / max(a_raw, 1e-5)), a_raw > 1e-5);
-        let remain = 1.0 - acc.a;
-        acc = vec4<f32>(acc.rgb + remain * rad_corr, acc.a + remain * a_corr);
+        acc = acc + (1.0 - alpha) * rad_corr;
+        alpha = alpha + (1.0 - alpha) * a_corr;
+        let a_occ = max(a_corr, a_raw * 0.92);
+        occ = occ + (1.0 - occ) * a_occ;
         t = t + dt;
     }
-    return acc;
+    return vec4<f32>(acc, occ);
 }
 
 fn project_to_uv_and_lin_z(wp: vec3<f32>) -> vec3<f32> {
@@ -377,16 +385,22 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
     var cone_weights = array<f32, 5>(0.28, 0.18, 0.18, 0.18, 0.18);
 
-    var diff_irrad = vec3<f32>(0.0);
+    // Units: cones return the cosine-weighted average incoming RADIANCE L_avg; the irradiance is
+    // E = PI * L_avg, and the Lambertian composite multiplies by albedo/PI * E = albedo * L_avg.
+    // The sky fallback must therefore be the sky RADIANCE (studio_env), not irradiance(n) =
+    // 0.55 * studio_env, which previously dimmed sky/ambient by 0.55 wherever cones escaped.
+    var diff_vox = vec3<f32>(0.0);
+    var diff_sky = vec3<f32>(0.0);
     for (var ci = 0; ci < 5; ci = ci + 1) {
         let cd = normalize(cone_dirs[ci]);
-        let hit = trace_voxel_cone(diff_origin, cd, diff_tan_half, 9, voxel_size, extent, voxel_center, jitter, 1.5);
-        let sky_fallback = irradiance(cd) * ibl_scale;
-        let cone_rad = hit.rgb * vox_diff_int + (1.0 - hit.a) * sky_fallback;
-        diff_irrad = diff_irrad + cone_rad * cone_weights[ci];
+        let hit = trace_voxel_cone(diff_origin, cd, diff_tan_half, 16, voxel_size, extent, voxel_center, jitter, 1.2);
+        let sky_fallback = studio_env(cd, 1.0) * ibl_scale;
+        diff_vox = diff_vox + hit.rgb * vox_diff_int * cone_weights[ci];
+        diff_sky = diff_sky + (1.0 - hit.a) * sky_fallback * cone_weights[ci];
     }
-    // Clean frequency handoff: unoccluded sectors receive 3D VXGI + Skybox, occluded local sectors receive GTGI color bleed
-    diff_irrad = diff_irrad * mb_ao + gtgi_irrad;
+    // Voxel cones already integrate occlusion, so GTAO only modulates the sky/ambient part and
+    // the near-field GTGI; multiplying the voxel bounce by AO darkened it a second time.
+    var diff_irrad = diff_vox + (diff_sky + gtgi_irrad) * mb_ao;
     textureStore(out_gi_diffuse, vec2<i32>(gid.xy), vec4<f32>(diff_irrad, ao));
 
     // =========================================================================
@@ -510,9 +524,9 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Early-out completely when SSR has a clean interior hit on a smooth surface
     if (blend_c < 0.99) {
         // GGX roughness-derived specular cone aperture
-        let spec_tan_half = max(0.04, tan(0.5 * clamp(rough * rough * 1.15, 0.04, 1.25)));
-        let spec_origin = P + N * (voxel_size * 1.6);
-        let spec_hit = trace_voxel_cone(spec_origin, R, spec_tan_half, 12, voxel_size, extent, voxel_center, jitter, 2.4);
+        let spec_tan_half = max(0.035, tan(0.5 * clamp(rough * rough * 1.15, 0.04, 1.25)));
+        let spec_origin = P + N * (voxel_size * 1.25);
+        let spec_hit = trace_voxel_cone(spec_origin, R, spec_tan_half, 32, voxel_size, extent, voxel_center, jitter, 1.6);
         let sky_spec = studio_env(R, rough) * ibl_scale;
         L_voxel_and_sky = spec_hit.rgb * u.gi_params0.z + (1.0 - spec_hit.a) * sky_spec;
     }

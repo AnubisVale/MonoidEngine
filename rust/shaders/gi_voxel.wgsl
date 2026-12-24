@@ -1,4 +1,6 @@
-// v11 3D Radiance Voxel Volume (64^3 Rgba16Float): compute voxelization + 1-bounce feedback + mipmap.
+// v22 3D Radiance Voxel Volume (64^3 Rgba16Float): single-bounce compute voxelization.
+// Direct sun/fill (voxel-shadowed) + direct emission from emissive meshes/quads onto surfaces
+// (analytic single bounce, no temporal multi-bounce feedback) + emissive self-radiance, then mipmap.
 struct Uniforms {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -86,6 +88,42 @@ fn sdf_normal(p: vec3<f32>, morph: f32) -> vec3<f32> {
     return g / len;
 }
 
+
+fn mat3_inverse(m: mat3x3<f32>) -> mat3x3<f32> {
+    let c0 = m[0]; let c1 = m[1]; let c2 = m[2];
+    let r0 = cross(c1, c2);
+    let r1 = cross(c2, c0);
+    let r2 = cross(c0, c1);
+    let det = dot(c0, r0);
+    let inv_det = 1.0 / select(det, 1e-8, abs(det) < 1e-8);
+    return transpose(mat3x3<f32>(r0, r1, r2)) * inv_det;
+}
+
+// World-space center of a voxelized mesh (inverse of the stored inverse model matrix).
+fn mesh_world_center(m: VoxelMesh) -> vec3<f32> {
+    let lin = mat3x3<f32>(m.inv_model[0].xyz, m.inv_model[1].xyz, m.inv_model[2].xyz);
+    return -(mat3_inverse(lin) * m.inv_model[3].xyz);
+}
+
+// Opacity-only march through the previous frame's voxel occupancy (geometry is static
+// frame to frame, radiance feedback is NOT used). Returns transmittance in [0, 1].
+fn voxel_transmittance(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, voxel_size: f32, extent: f32, center: vec3<f32>) -> f32 {
+    var occ = 0.0;
+    var t = voxel_size * 0.5;
+    let inv_extent = 1.0 / extent;
+    for (var s = 0; s < 32; s = s + 1) {
+        if (t >= max_t || occ >= 0.97) { break; }
+        let pos = origin + dir * t;
+        let uvw = (pos - center) * inv_extent + vec3<f32>(0.5);
+        if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { break; }
+        let a = clamp(textureSampleLevel(t_prev_voxel, s_linear, uvw, 0.0).a, 0.0, 1.0);
+        // Thin voxelized shells (< 1 voxel) still block: opacity-conservative weight.
+        occ = occ + (1.0 - occ) * min(1.0, a * 1.35);
+        t = t + voxel_size * 0.6;
+    }
+    return clamp(1.0 - occ, 0.0, 1.0);
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= 64u || gid.y >= 64u || gid.z >= 64u) { return; }
@@ -100,7 +138,6 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     var acc_alpha = 0.0;
 
     let n_lights = i32(u.light_count.x + 0.5);
-    let bounce_k = clamp(u.gi_params0.w, 0.0, 0.85);
 
     // 1. Inject dynamic renderable meshes (exact OBB + SDF for uniform morph cubes AND non-uniform slabs like Floor)
     for (var mi = 0u; mi < counts.mesh_count; mi = mi + 1u) {
@@ -141,19 +178,67 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Diffuse + broad metallic reflection proxy for voxel bounce radiance
         let bounce_albedo = mix(albedo, albedo * 0.65, metallic);
 
+        // Directional lights with voxel-space visibility: sunlight no longer passes through
+        // ceilings/walls into enclosed boxes. L_o = albedo/PI * E, E = L_light * NoL * V.
         var direct = vec3<f32>(0.0);
         for (var k = 0; k < n_lights; k = k + 1) {
             let Lk = normalize(u.lights_dir[k].xyz);
             let NoL = max(dot(n_world, Lk), 0.0);
-            direct = direct + (bounce_albedo / PI) * u.lights_col[k].rgb * u.lights_dir[k].w * NoL;
+            if (NoL > 0.0) {
+                let so = wp + n_world * (voxel_size * 1.5) + Lk * (voxel_size * 0.5);
+                let vis = voxel_transmittance(so, Lk, extent, voxel_size, extent, center);
+                direct = direct + (bounce_albedo / PI) * u.lights_col[k].rgb * u.lights_dir[k].w * NoL * vis;
+            }
         }
 
-        // Attenuated 1-bounce feedback from previous frame's coarse voxel mip (clamped against blowup)
+        // Single bounce from emissive meshes (e.g. the Cornell ceiling panel) directly onto this
+        // surface: two-sided Lambertian area emitter approximated by its largest face,
+        // E = L_e * A * |cos_e| * cos_r / d^2, L_o = albedo/PI * E. Scaled by the ECS
+        // voxel_bounce_strength gain (single-bounce emissive gain). No temporal feedback.
         var bounce = vec3<f32>(0.0);
-        if (bounce_k > 0.001) {
-            let sample_uvw = clamp(uvw + n_world * (2.5 / VOXEL_DIM), vec3<f32>(0.01), vec3<f32>(0.99));
-            let prev_irrad = textureSampleLevel(t_prev_voxel, s_linear, sample_uvw, 2.0).rgb;
-            bounce = min(prev_irrad * bounce_albedo * bounce_k, vec3<f32>(4.0));
+        let emit_gain = max(u.gi_params0.w, 0.0);
+        if (emit_gain > 0.001) {
+            let recv = wp + n_world * (voxel_size * 0.75);
+            var e_sum = vec3<f32>(0.0);
+            for (var ei = 0u; ei < counts.mesh_count; ei = ei + 1u) {
+                if (ei == mi) { continue; }
+                let em = meshes[ei];
+                let Le = em.emissive.rgb;
+                if (max(Le.r, max(Le.g, Le.b)) <= 0.001) { continue; }
+                let ex = vec3<f32>(max(em.model_rot[0].w, 0.02), max(em.model_rot[1].w, 0.02), max(em.model_rot[2].w, 0.02));
+                let area = max(ex.x * ex.y, max(ex.y * ex.z, ex.z * ex.x));
+                let ec = mesh_world_center(em);
+                let to_e = ec - recv;
+                let d2 = dot(to_e, to_e);
+                let dist = sqrt(max(d2, 1e-6));
+                let dir = to_e / dist;
+                let cos_r = max(dot(n_world, dir), 0.0);
+                if (cos_r <= 0.0) { continue; }
+                // Emitter normal: axis of its thinnest extent (panel normal), two-sided.
+                var en = (em.model_rot * vec4<f32>(0.0, 1.0, 0.0, 0.0)).xyz;
+                if (ex.x <= ex.y && ex.x <= ex.z) { en = (em.model_rot * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz; }
+                else if (ex.z <= ex.y && ex.z <= ex.x) { en = (em.model_rot * vec4<f32>(0.0, 0.0, 1.0, 0.0)).xyz; }
+                let cos_e = abs(dot(normalize(en), -dir));
+                // Near-field clamp: emitter radius keeps the point-area approximation finite.
+                let d2c = max(d2, area * 0.5);
+                let vis = voxel_transmittance(recv, dir, max(dist - voxel_size * 1.2, 0.0), voxel_size, extent, center);
+                e_sum = e_sum + Le * (area * cos_e * cos_r / d2c) * vis;
+            }
+            // Emissive UI quads as small area emitters as well.
+            for (var qi2 = 0u; qi2 < counts.quad_count; qi2 = qi2 + 1u) {
+                let q = quads[qi2];
+                let Le = q.radiance.rgb;
+                if (max(Le.r, max(Le.g, Le.b)) <= 0.001) { continue; }
+                let to_e = q.bounds.xyz - recv;
+                let d2 = dot(to_e, to_e);
+                let dist = sqrt(max(d2, 1e-6));
+                let dir = to_e / dist;
+                let cos_r = max(dot(n_world, dir), 0.0);
+                let area = 4.0 * q.bounds.w * q.bounds.w * 0.5;
+                let vis = voxel_transmittance(recv, dir, max(dist - voxel_size * 1.2, 0.0), voxel_size, extent, center);
+                e_sum = e_sum + Le * (area * cos_r / max(d2, area * 0.5)) * vis;
+            }
+            bounce = (bounce_albedo / PI) * e_sum * emit_gain;
         }
 
         let rad = direct + bounce + m.emissive.rgb;

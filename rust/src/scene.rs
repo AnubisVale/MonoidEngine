@@ -384,13 +384,40 @@ crate::define_packed_store!(SkyboxStore, Skybox, reflect_table("Skybox", SKY_SCH
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
-    pub fov_y_deg: f32,
+    pub fov_y_deg: f32, // vertical field of view in degrees
     pub near: f32,
     pub far: f32,
     pub exposure: f32, // linear multiplier applied before ACES (1.0 = neutral)
+    /// Eye height (m) above the capsule feet. The look rotation pivots about the vertical
+    /// axis through the feet; the eye offset is applied upright in world space and is never
+    /// swung by yaw or pitch.
+    pub eye_height: f32,
 }
+
+/// Default vertical FOV (degrees).
+pub const DEFAULT_FOV_Y_DEG: f32 = 90.0;
+/// Distance from the player Transform origin down to the bottom of its capsule collider
+/// (center.y -0.55 - half_height 0.45 - radius 0.30).
+pub const DEFAULT_EYE_HEIGHT: f32 = 1.30;
+
 impl Default for Camera {
-    fn default() -> Self { Camera { fov_y_deg: 45.0, near: 0.05, far: 300.0, exposure: 1.0 } }
+    fn default() -> Self { Camera { fov_y_deg: DEFAULT_FOV_Y_DEG, near: 0.05, far: 300.0, exposure: 1.0, eye_height: DEFAULT_EYE_HEIGHT } }
+}
+
+/// World-space eye position for a first-person body whose Transform origin is the eye anchor
+/// and whose feet are eye_height below it along world up.
+///
+/// The feet pivot is body_pos - up * eye_height; the eye is feet + up * eye_height.
+/// Because the offset is applied along world up (never rotated by the look quaternion),
+/// yaw turns the view around the vertical axis through the feet and pitch only tilts the
+/// view direction: the camera never translates horizontally while looking around.
+#[inline]
+pub fn camera_eye_from_feet_pivot(body_pos: glam::Vec3, look_rot: glam::Quat, eye_height: f32) -> glam::Vec3 {
+    let _ = look_rot; // look rotation intentionally does not move the eye
+    let h = if eye_height.is_finite() { eye_height.clamp(0.1, 5.0) } else { DEFAULT_EYE_HEIGHT };
+    // Feet stay fixed relative to the capsule; the eye sits eye_height above the feet.
+    let feet = body_pos - glam::Vec3::Y * DEFAULT_EYE_HEIGHT;
+    feet + glam::Vec3::Y * h
 }
 
 crate::define_soa_store!(CameraStore, Camera, {
@@ -398,11 +425,13 @@ crate::define_soa_store!(CameraStore, Camera, {
     near: f32,
     far: f32,
     exposure: f32,
+    eye_height: f32,
 }, reflect("Camera") {
     "fov_deg": FieldKind::Float { min: 20.0, max: 120.0 } => get(|s, d| FieldValue::Float(s.fov_y_deg[d])), set(|s, d, v| { s.fov_y_deg[d] = v.as_f32().clamp(20.0, 120.0); }),
     "near": FieldKind::Float { min: 0.001, max: 100.0 } => get(|s, d| FieldValue::Float(s.near[d])), set(|s, d, v| { s.near[d] = v.as_f32().max(1e-3).min(s.far[d] * 0.5); }),
     "far": FieldKind::Float { min: 0.01, max: 10000.0 } => get(|s, d| FieldValue::Float(s.far[d])), set(|s, d, v| { s.far[d] = v.as_f32().max(s.near[d] * 2.0); }),
     "exposure": FieldKind::Float { min: 0.0, max: 16.0 } => get(|s, d| FieldValue::Float(s.exposure[d])), set(|s, d, v| { s.exposure[d] = v.as_f32().clamp(0.0, 16.0); }),
+    "eye_h": FieldKind::Float { min: 0.1, max: 5.0 } => get(|s, d| FieldValue::Float(s.eye_height[d])), set(|s, d, v| { s.eye_height[d] = v.as_f32().clamp(0.1, 5.0); }),
 });
 
 // ------------------------------------------------------------------ Snapshot data (engine -> renderer)
@@ -501,9 +530,9 @@ impl Default for GlobalIllumination {
         // Default extent 12.0 over 64^3 -> voxel_size = 0.1875; gtao_radius = 0.34 (~1.8 * voxel_size).
         GlobalIllumination {
             enabled: true,
-            voxel_diffuse_intensity: 1.0,
-            voxel_specular_intensity: 1.0,
-            voxel_bounce_strength: 0.45,
+            voxel_diffuse_intensity: 2.5,
+            voxel_specular_intensity: 2.5,
+            voxel_bounce_strength: 2.0,
             voxel_world_extent: 12.0,
             gtao_intensity: 1.0,
             gtao_radius: 0.34,
@@ -530,7 +559,7 @@ crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect
     "enabled": FieldKind::Bool => get(|s, d| FieldValue::Int(i32::from(s.data[d].enabled))), set(|s, d, v| { s.data[d].enabled = v.as_i32() != 0; }),
     "vox_diff": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_diffuse_intensity)), set(|s, d, v| { s.data[d].voxel_diffuse_intensity = v.as_f32().clamp(0.0, 8.0); }),
     "vox_spec": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_specular_intensity)), set(|s, d, v| { s.data[d].voxel_specular_intensity = v.as_f32().clamp(0.0, 8.0); }),
-    "vox_bounce": FieldKind::Float { min: 0.0, max: 0.85 } => get(|s, d| FieldValue::Float(s.data[d].voxel_bounce_strength)), set(|s, d, v| { s.data[d].voxel_bounce_strength = v.as_f32().clamp(0.0, 0.85); }),
+    "vox_bounce": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_bounce_strength)), set(|s, d, v| { s.data[d].voxel_bounce_strength = v.as_f32().clamp(0.0, 8.0); }),
     "vox_extent": FieldKind::Float { min: 2.0, max: 64.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_world_extent)), set(|s, d, v| { s.data[d].voxel_world_extent = v.as_f32().clamp(2.0, 64.0); }),
     "gtao_int": FieldKind::Float { min: 0.0, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].gtao_intensity)), set(|s, d, v| { s.data[d].gtao_intensity = v.as_f32().clamp(0.0, 2.0); }),
     "gtao_rad": FieldKind::Float { min: 0.05, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].gtao_radius)), set(|s, d, v| { s.data[d].gtao_radius = v.as_f32().clamp(0.05, 4.0); }),
@@ -631,7 +660,7 @@ mod tests {
 
         let mut cams = CameraStore::default();
         cams.insert(e0, Camera::default());
-        assert_eq!(cams.get(e0).unwrap().fov_y_deg, 45.0);
+        assert_eq!(cams.get(e0).unwrap().fov_y_deg, 90.0);
 
         let mut gis = GlobalIlluminationStore::default();
         gis.insert(e0, GlobalIllumination::default());

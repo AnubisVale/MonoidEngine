@@ -164,5 +164,5 @@ fn sparse_sets_survive_swap_remove() {
     cs.insert(es[0], Camera { fov_y_deg: 60.0, ..Default::default() });
     cs.insert(es[1], Camera::default());
     cs.remove(es[0]);
-    assert!(close(cs.get(es[1]).unwrap().fov_y_deg, 45.0));
+    assert!(close(cs.get(es[1]).unwrap().fov_y_deg, 90.0));
 }

@@ -753,11 +753,13 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
         slot.draw_batches.push(MeshDrawBatch { mesh: handle, first_instance, instance_count });
     }
 
+    slot.camera.camera = crate::ui::active_camera_entity(world).and_then(|c| world.cameras().get(c)).unwrap_or_default();
     if let Some(t) = ts.get(world.player) {
-        slot.camera.pos = t.pos.into();
+        // Feet-pivot rig: eye = feet + world_up * eye_height, independent of look yaw/pitch,
+        // so rotating the view never swings the camera around an offset near the eyes.
+        slot.camera.pos = crate::scene::camera_eye_from_feet_pivot(t.pos.into(), t.rot, slot.camera.camera.eye_height);
         slot.camera.rot = t.rot;
     }
-    slot.camera.camera = crate::ui::active_camera_entity(world).and_then(|c| world.cameras().get(c)).unwrap_or_default();
     slot.skybox = world.skyboxes().dense_of(world.skybox).map(|d| world.skyboxes().data[d])
         .or_else(|| world.skyboxes().data.first().copied()).unwrap_or_default();
     slot.gi = world.gi().dense_of(world.gi_entity).map(|d| world.gi().data[d])

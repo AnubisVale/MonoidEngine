@@ -149,7 +149,7 @@ pub fn build_uniforms(
             if g.enabled { 1.0 } else { 0.0 },
             g.voxel_diffuse_intensity.max(0.0),
             g.voxel_specular_intensity.max(0.0),
-            g.voxel_bounce_strength.clamp(0.0, 0.85),
+            g.voxel_bounce_strength.clamp(0.0, 8.0),
         ],
         gi_params1: [
             g.voxel_world_extent.clamp(2.0, 64.0),

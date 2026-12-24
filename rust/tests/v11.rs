@@ -65,9 +65,11 @@ fn gi_inspector_reflection_exposes_all_13_fields_with_clamps() {
     assert!(close(w.gi().get(s.gi).unwrap().voxel_diffuse_intensity, 0.0));
     assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 2), FieldValue::Float(99.0)));
     assert!(close(w.gi().get(s.gi).unwrap().voxel_specular_intensity, 8.0));
-    // Bounce strength capped at 0.85 so multi-bounce feedback can never blow up
+    // v22: single-bounce emissive gain, adjustable up to 8.0 (no temporal feedback loop)
     assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 3), FieldValue::Float(5.0)));
-    assert!(close(w.gi().get(s.gi).unwrap().voxel_bounce_strength, 0.85));
+    assert!(close(w.gi().get(s.gi).unwrap().voxel_bounce_strength, 5.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 3), FieldValue::Float(99.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().voxel_bounce_strength, 8.0));
     assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 4), FieldValue::Float(0.1)));
     assert!(close(w.gi().get(s.gi).unwrap().voxel_world_extent, 2.0));
     assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 5), FieldValue::Float(10.0)));
