@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MonoidEngine pre-commit hook: enforce clippy::all with warnings denied.
+# MonoidEngine pre-commit hook: enforce rustc -D warnings and clippy::all with warnings denied.
 # Enabled via `git config core.hooksPath .githooks` (or ./scripts/install-hooks.sh).
 set -euo pipefail
 
@@ -20,8 +20,14 @@ if ! cargo clippy --version >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "pre-commit: cargo clippy --all-targets -- -D clippy::all -D warnings"
 cd "$repo_root/rust"
+echo "pre-commit: RUSTFLAGS=-D warnings cargo check --all-targets"
+if ! RUSTFLAGS="-D warnings" cargo check --all-targets; then
+  echo "pre-commit: rustc check failed. Fix the warnings above." >&2
+  exit 1
+fi
+
+echo "pre-commit: cargo clippy --all-targets -- -D clippy::all -D warnings"
 if ! cargo clippy --all-targets -- -D clippy::all -D warnings; then
   echo "pre-commit: clippy failed. Fix the lints above (or bypass with --no-verify if you must)." >&2
   exit 1
@@ -29,6 +35,11 @@ fi
 
 # Also lint the Android target (covers the cfg(target_os = "android") code in android.rs).
 if rustup target list --installed 2>/dev/null | grep -qx 'aarch64-linux-android'; then
+  echo "pre-commit: RUSTFLAGS=-D warnings cargo check --all-targets --target aarch64-linux-android"
+  if ! RUSTFLAGS="-D warnings" cargo check --all-targets --target aarch64-linux-android; then
+    echo "pre-commit: Android-target rustc check failed." >&2
+    exit 1
+  fi
   echo "pre-commit: cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings"
   if ! cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings; then
     echo "pre-commit: Android-target clippy failed." >&2
@@ -36,4 +47,4 @@ if rustup target list --installed 2>/dev/null | grep -qx 'aarch64-linux-android'
   fi
 fi
 
-echo "pre-commit: clippy clean."
+echo "pre-commit: rustc + clippy clean."

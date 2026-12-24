@@ -11,6 +11,25 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  rustc:
+    name: Rustc (-D warnings, host + Android)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & Android target
+        uses: dtolnay/rust-toolchain@1.85.1
+        with:
+          targets: aarch64-linux-android
+
+      - name: Run rustc check with warnings denied (host)
+        working-directory: rust
+        run: RUSTFLAGS="-D warnings" cargo check --all-targets
+
+      - name: Run rustc check with warnings denied (aarch64-linux-android)
+        working-directory: rust
+        run: RUSTFLAGS="-D warnings" cargo check --all-targets --target aarch64-linux-android
+
   clippy:
     name: Clippy (clippy::all, -D warnings)
     runs-on: ubuntu-latest
@@ -33,7 +52,7 @@ jobs:
 
   test-and-coverage:
     name: Test & Codecov Coverage
-    needs: clippy
+    needs: [rustc, clippy]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,8 +68,8 @@ jobs:
       - name: Run debug & release tests (0 warnings)
         working-directory: rust
         run: |
-          cargo test
-          cargo test --release
+          RUSTFLAGS="-D warnings" cargo test
+          RUSTFLAGS="-D warnings" cargo test --release
 
       - name: Measure Unit & Integration Coverage (>=75% unit, >=50% integration)
         run: |

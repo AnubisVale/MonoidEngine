@@ -56,7 +56,7 @@ fn gi_inspector_reflection_exposes_all_13_fields_with_clamps() {
     let s = spawn_scene(&mut w);
     let comps = inspect_entity(&w, s.gi);
     let gi_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).expect("GI reflected");
-    assert_eq!(gi_comp.fields.len(), 17);
+    assert_eq!(gi_comp.fields.len(), GI_FIELDS.len());
     assert_eq!(w.component_id::<pbrviz::scene::GlobalIlluminationStore>(), Some(pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination));
     assert_eq!(w.store_by_id(pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).unwrap().type_name(), "GlobalIllumination");
 

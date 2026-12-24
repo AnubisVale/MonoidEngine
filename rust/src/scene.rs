@@ -547,6 +547,12 @@ pub struct GlobalIllumination {
     pub scale_aware: bool,
     /// Manual GI scale multiplier (0.001..1000.0); multiplied with player scale when scale_aware is true.
     pub gi_scale: f32,
+    /// Screen-Space Contact/Detail Shadow (SSCS) blend strength (0.0 disables SSCS, 1.0 full contact grounding).
+    pub contact_shadow_strength: f32,
+    /// Base world-space SSCS ray march distance in meters (scaled dynamically by effective gi_scale).
+    pub contact_shadow_length: f32,
+    /// Base world-space SSCS depth slab thickness in meters (scaled dynamically by effective gi_scale).
+    pub contact_shadow_thickness: f32,
 }
 impl Default for GlobalIllumination {
     fn default() -> Self {
@@ -570,15 +576,19 @@ impl Default for GlobalIllumination {
             gtgi_thickness: 0.25,
             scale_aware: true,
             gi_scale: 1.0,
+            contact_shadow_strength: 1.0,
+            contact_shadow_length: 0.75,
+            contact_shadow_thickness: 0.08,
         }
     }
 }
 
-pub const GI_FIELDS: [&str; 17] = [
+pub const GI_FIELDS: [&str; 20] = [
     "enabled", "vox_diff", "vox_spec", "vox_bounce", "vox_extent",
     "gtao_int", "gtao_rad", "bent_nrm",
     "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
     "gtgi_int", "gtgi_thick", "scale_aware", "gi_scale",
+    "contact_str", "contact_len", "contact_thick",
 ];
 
 crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect("GlobalIllumination") {
@@ -599,6 +609,9 @@ crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect
     "gtgi_thick": FieldKind::Float { min: 0.02, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].gtgi_thickness)), set(|s, d, v| { s.data[d].gtgi_thickness = v.as_f32().clamp(0.02, 2.0); }),
     "scale_aware": FieldKind::Bool => get(|s, d| FieldValue::Int(i32::from(s.data[d].scale_aware))), set(|s, d, v| { s.data[d].scale_aware = v.as_i32() != 0; }),
     "gi_scale": FieldKind::Float { min: 0.001, max: 1000.0 } => get(|s, d| FieldValue::Float(s.data[d].gi_scale)), set(|s, d, v| { s.data[d].gi_scale = v.as_f32().clamp(1e-3, 1e3); }),
+    "contact_str": FieldKind::Float { min: 0.0, max: 1.0 } => get(|s, d| FieldValue::Float(s.data[d].contact_shadow_strength)), set(|s, d, v| { s.data[d].contact_shadow_strength = v.as_f32().clamp(0.0, 1.0); }),
+    "contact_len": FieldKind::Float { min: 0.05, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].contact_shadow_length)), set(|s, d, v| { s.data[d].contact_shadow_length = v.as_f32().clamp(0.05, 4.0); }),
+    "contact_thick": FieldKind::Float { min: 0.01, max: 1.0 } => get(|s, d| FieldValue::Float(s.data[d].contact_shadow_thickness)), set(|s, d, v| { s.data[d].contact_shadow_thickness = v.as_f32().clamp(0.01, 1.0); }),
 });
 
 #[cfg(test)]

@@ -43,6 +43,7 @@ pub struct Uniforms {
     pub gi_params2: [f32; 4],
     pub gi_params3: [f32; 4],
     pub gi_params4: [f32; 4],
+    pub gi_params5: [f32; 4],
 }
 
 #[repr(C)]
@@ -246,6 +247,12 @@ pub fn build_uniforms(
             g.gtgi_intensity.clamp(0.0, 8.0),
             (g.gtgi_thickness.clamp(0.02, 2.0) * gi_scale).clamp(2e-5, 2000.0),
             gi_scale,
+            0.0,
+        ],
+        gi_params5: [
+            g.contact_shadow_strength.clamp(0.0, 1.0),
+            (g.contact_shadow_length.clamp(0.05, 4.0) * gi_scale).clamp(5e-5, 4000.0),
+            (g.contact_shadow_thickness.clamp(0.01, 1.0) * gi_scale).clamp(1e-5, 1000.0),
             0.0,
         ],
     };

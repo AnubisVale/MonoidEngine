@@ -27,6 +27,7 @@ struct Uniforms {
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
     gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
+    gi_params5: vec4<f32>,     // x = contact_shadow_strength, y = contact_shadow_length (scaled), z = contact_shadow_thickness (scaled), w = unused
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -256,7 +257,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         indirect = indirect * (1.0 - cc * Fc_env) + coat_rad * Fc_env * cc;
     }
 
-    // Apply voxel sun visibility only to the non-emissive direct-lit fraction (emissive panels stay full brightness)
+    // Apply hybrid VX + screen-space contact sun visibility only to the non-emissive direct-lit fraction (emissive panels stay full brightness)
     let shadowable = clamp((coat_ior.a - 0.55) / 0.45, 0.0, 1.0);
     let direct_vis = mix(1.0, mix(0.15, 1.0, sun_vis), shadowable);
     return vec4<f32>(direct * direct_vis + indirect, 1.0);

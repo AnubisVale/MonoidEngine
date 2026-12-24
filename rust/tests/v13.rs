@@ -22,7 +22,7 @@ fn gtgi_fields_exposed_in_ecs_inspector_clamped_and_propagated() {
 
     let comps = inspect_entity(&w, s.gi);
     let gi_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).unwrap();
-    assert_eq!(gi_comp.fields.len(), 17);
+    assert_eq!(gi_comp.fields.len(), GI_FIELDS.len());
     assert_eq!(gi_comp.fields[13].name, "gtgi_int");
     assert_eq!(gi_comp.fields[14].name, "gtgi_thick");
 

@@ -66,8 +66,8 @@ When in doubt, update `AGENTS.md`. An outdated handbook is treated as a bug.
 ├── build.sh                   # Host tests, Android cross-compile, APK packaging + signing
 ├── rust-toolchain.toml        # Pinned Rust toolchain (1.85.1) + clippy
 ├── codecov.yml                # Coverage targets (>=75% unit, >=50% integration)
-├── .githooks/pre-commit       # Versioned hook: clippy::all on host (+ Android target)
-├── .github/workflows/ci.yml   # CI: clippy (host + aarch64-linux-android), tests, coverage
+├── .githooks/pre-commit       # Versioned hook: rustc -D warnings + clippy::all on host (+ Android target)
+├── .github/workflows/ci.yml   # CI: rustc + clippy (host + aarch64-linux-android), tests, coverage
 ├── scripts/
 │   ├── install-hooks.sh       # git config core.hooksPath .githooks
 │   └── coverage.sh            # cargo-llvm-cov unit/integration/combined coverage gate
@@ -280,11 +280,26 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
 - **VXR** (low-frequency global specular): single-bounce 1-cone specular voxel reflection (18 steps,
   GGX roughness aperture, grazing-aware `spec_origin = P + N * voxel_size * (1.6 + 0.7 * (1 - NoV))`)
   blended into the procedural `Skybox` IBL, with non-additive SSR <-> VXR handoff.
-- **Direct sun voxel shadowing:** `gi_resolve.wgsl` traces a 10-step occupancy-only voxel shadow ray
-  toward `lights_dir[0]` (`trace_sun_visibility`) and packs `sun_vis` into `out_gi_specular.a`.
-  `pbr.wgsl` encodes the non-emissive `shadowable` fraction into `g_coat_ior.a = 0.55 + 0.45 * shadowable`
-  (UI panels use `0.55`, skybox `0.0`) so `gi_composite.wgsl` shadows direct sunlight indoors and under
-  overhangs without darkening emissive panels or UI.
+- **Hybrid VX Shadows + Screen-Space Contact/Detail Shadows (SSCS) — No Shadow Maps (strict policy):**
+  - **Architectural decision:** Traditional shadow maps are intentionally avoided in MonoidEngine due to
+    their extra geometry passes, memory bandwidth, and cascade/bias complexity on mobile Vulkan. All
+    direct-light shadowing MUST use **world-locked toroidal VX shadows** paired with **Screen-Space
+    Contact/Detail Shadows (SSCS)** inside `gi_resolve.wgsl`.
+  - **VX shadows (`trace_sun_visibility`):** 10-step occupancy-only voxel transmittance ray toward
+    `lights_dir[0]` starting at `P + N * (voxel_size * 1.5) + L0 * (voxel_size * 0.75)` for soft
+    mid/long-range and off-screen occlusion (rooms, roofs, parkour overhangs, Cornell Box enclosure).
+  - **SSCS (`trace_contact_shadow`):** 8-step IGN-jittered, scale-aware (`0.001×..1000×`) screen-space
+    depth march over `contact_shadow_length * gi_scale` (default `0.75 m`, clamped to 15% screen height
+    for L1/L2 cache locality) with adaptive mip-0/1 Hi-Z reads, pixel-footprint-aware normal bias
+    (`max(pixel_world * 1.5, view_z * 0.0025) * (1 + 0.5 * (1 - NoL))`), and slab thickness
+    (`max(contact_shadow_thickness * gi_scale, pixel_world * 2.5, view_z * 0.008)`), plus smooth
+    ray-end, screen-border, and slab-back fades. Early-outs when `NoL <= 0.02`, `contact_str <= 0.001`,
+    or the pixel is already in VX shadow (`vx_vis <= 0.02`).
+  - **Combination & zero-overhead packing:** `sun_vis = min(vx_vis, mix(1.0, raw_cs, contact_str))` is
+    packed into `out_gi_specular.a` (zero extra render passes, zero extra composite fetches). `pbr.wgsl`
+    encodes the non-emissive `shadowable` fraction into `g_coat_ior.a = 0.55 + 0.45 * shadowable` (UI
+    panels use `0.55`, skybox `0.0`) so `gi_composite.wgsl` shadows direct sunlight cleanly without
+    darkening emissive panels or UI.
 
 ### Scale-aware GI & camera precision (strict)
 - Players may scale themselves to extreme proportions (`0.001×` to `1000×`). All four GI paths
@@ -304,11 +319,12 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
   player walks or rotates (zero ~1 m lighting pops)**. Sampling uses a dedicated `AddressMode::Repeat`
   3D sampler (`s_voxel`, binding 10 in `gi_resolve.wgsl`) at `tor_uvw = pos / eff_extent`, guarded by a
   smooth 12% active-window border fade and `max_safe_mip` LOD clamp to prevent wrap-seam bleed.
-- **SSGI & SSR** scale world-space radii/thicknesses by `gi_scale` AND floor normal biases / thicknesses
-  against the local world-space pixel footprint `pixel_world = 2 * view_z * tan(fov_y / 2) / screen_h`.
-- All 17 `GlobalIllumination` fields (including `vox_extent` default `28.0`, `gtgi_int` default `1.5`,
-  `ssr_max_r` default `0.45`, `scale_aware` default `true`, and `gi_scale` default `1.0`) are
-  ECS-reflected in the Inspector.
+- **SSGI, SSR & SSCS** scale world-space radii/lengths/thicknesses by `gi_scale` AND floor normal biases
+  and thicknesses against the local world-space pixel footprint `pixel_world = 2 * view_z * tan(fov_y / 2) / screen_h`.
+- All 20 `GlobalIllumination` fields (including `vox_extent` default `28.0`, `gtgi_int` default `1.5`,
+  `ssr_max_r` default `0.45`, `scale_aware` default `true`, `gi_scale` default `1.0`, and SSCS
+  controls `contact_str` default `1.0`, `contact_len` default `0.75`, `contact_thick` default `0.08`)
+  are ECS-reflected in the Inspector.
 - **Mobile Vulkan 60 FPS budgets (Samsung Xclipse-class GPUs):**
   - Keep `gi_resolve.wgsl` at half resolution with Hi-Z mip-aware SSGI taps (never wide-radius mip-0
     random reads across >25% screen height, which thrash mobile L1/L2 caches).
@@ -353,6 +369,7 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
 - `renderer/uniforms.rs` defines the CPU-side layouts; every shader declares a matching `Uniforms`
   struct (e.g. `gi_params0 = (enabled, vox_diff, vox_spec, vox_bounce)`,
   `gi_params3 = (spec_occ, voxel_center.xyz)`, `gi_params4 = (gtgi_int, gtgi_thick_scaled, gi_scale, 0)`,
+  `gi_params5 = (contact_str, contact_len_scaled, contact_thick_scaled, 0)`,
   `cam_params = (exposure, tan(fov_y/2), near_scaled, output_is_srgb)`).
 - Any uniform change MUST be mirrored in **all** shaders that declare it and on the Rust side, with
   matching offsets, sizes, and alignment (std140-style 16-byte vectors).
@@ -440,9 +457,11 @@ Use **reference-grade analytical algorithms**; do not replace them with coarse a
 - Toolchain pinned to **Rust 1.85.1** in `rust-toolchain.toml` (with clippy); CI uses the same version.
   Bump both together and fix newly surfaced lints.
 - `rust/Cargo.toml`: `[lints.clippy] all = "deny"` and `[lints.rust] warnings = "deny"`.
-- Every change MUST pass with **0 warnings** on **both** targets:
+- Every change MUST pass **both `rustc` (`-D warnings`) and `clippy::all`** with **0 warnings** on **both** targets:
   ```bash
   cd rust
+  RUSTFLAGS="-D warnings" cargo check --all-targets
+  RUSTFLAGS="-D warnings" cargo check --all-targets --target aarch64-linux-android
   cargo clippy --all-targets -- -D clippy::all -D warnings
   cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
   ```
@@ -465,17 +484,21 @@ Use **reference-grade analytical algorithms**; do not replace them with coarse a
 
 ### Hooks & CI
 - Install hooks once per clone: `./scripts/install-hooks.sh` (sets `core.hooksPath=.githooks`).
-- `.githooks/pre-commit` runs clippy on host (+ Android target if installed) when staged changes touch
-  `rust/`, `.githooks/`, `.github/`, or `scripts/install-hooks`. Do not bypass it with `--no-verify`.
-- `.github/workflows/ci.yml` runs on pushes and PRs to `main`: clippy job (host + Android target), then
-  debug + release tests and coverage upload to Codecov. **CI must be green** after pushing.
+- `.githooks/pre-commit` runs `rustc` (`RUSTFLAGS="-D warnings" cargo check --all-targets`) and `clippy` on
+  host (+ Android target if installed) when staged changes touch `rust/`, `.githooks/`, `.github/`, or
+  `scripts/install-hooks`. Do not bypass it with `--no-verify`.
+- `.github/workflows/ci.yml` runs on pushes and PRs to `main`: explicit `rustc` job (`-D warnings`, host +
+  Android target) and `clippy` job (`clippy::all -D warnings`, host + Android target), then debug + release
+  tests (`RUSTFLAGS="-D warnings"`) and coverage upload to Codecov. **CI must be green** after pushing.
 
 ### Full local gate
 ```bash
 cd rust
+RUSTFLAGS="-D warnings" cargo check --all-targets
+RUSTFLAGS="-D warnings" cargo check --all-targets --target aarch64-linux-android
 cargo clippy --all-targets -- -D clippy::all -D warnings
 cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
-RUSTFLAGS="-D warnings" cargo test && cargo test --release
+RUSTFLAGS="-D warnings" cargo test && RUSTFLAGS="-D warnings" cargo test --release
 cd .. && ./scripts/coverage.sh
 ```
 

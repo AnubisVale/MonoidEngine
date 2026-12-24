@@ -108,7 +108,7 @@ fn scale_aware_toggle_and_gi_scale_exposed_in_inspector_with_clamps() {
 
     let comps = inspect_entity(&w, s.gi);
     let gi_comp = comps.iter().find(|c| c.component == gi_id).expect("GI reflected");
-    assert_eq!(gi_comp.fields.len(), 17);
+    assert_eq!(gi_comp.fields.len(), GI_FIELDS.len());
     assert_eq!(gi_comp.fields[15].name, "scale_aware");
     assert_eq!(gi_comp.fields[16].name, "gi_scale");
 

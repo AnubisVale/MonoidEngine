@@ -35,6 +35,7 @@ struct Uniforms {
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
     gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
+    gi_params5: vec4<f32>,     // x = contact_shadow_strength, y = contact_shadow_length (scaled), z = contact_shadow_thickness (scaled), w = unused
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -242,6 +243,97 @@ fn project_to_uv_and_lin_z(wp: vec3<f32>) -> vec3<f32> {
     let ndc = clip.xyz * inv_w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     return vec3<f32>(uv, lin_z);
+}
+
+// Fast 8-step scale-aware Screen-Space Contact/Detail Shadow (SSCS) trace toward the dominant directional light.
+// Pairs with world-locked toroidal VX shadows (trace_sun_visibility) for crisp near-field grounding without shadow maps.
+fn trace_contact_shadow(
+    P: vec3<f32>,
+    N: vec3<f32>,
+    sun_dir: vec3<f32>,
+    uv: vec2<f32>,
+    view_z: f32,
+    near_z: f32,
+    pixel_world: f32,
+    max_world_len: f32,
+    base_thick: f32,
+    jitter: f32,
+) -> f32 {
+    let NoL = clamp(dot(N, sun_dir), 0.02, 1.0);
+    // Scale- and pixel-footprint-aware normal bias prevents flat-surface and bevel self-shadowing at any scale (0.001x..1000x)
+    let n_bias = max(pixel_world * 1.5, view_z * 0.0025) * (1.0 + 0.5 * (1.0 - NoL));
+    let origin = P + N * n_bias;
+    let eff_thick = max(base_thick, max(pixel_world * 2.5, view_z * 0.008));
+
+    // Clip ray against camera near plane when marching toward the viewer
+    let l_view_z = (u.view_mat * vec4<f32>(sun_dir, 0.0)).z;
+    let o_view_z = (u.view_mat * vec4<f32>(origin, 1.0)).z;
+    var ray_len = max_world_len;
+    if (l_view_z > 1e-4) {
+        let t_near = (-near_z * 1.1 - o_view_z) / l_view_z;
+        ray_len = min(ray_len, max(t_near, 0.0));
+    }
+
+    // Clamp screen-space march footprint to 15% of screen height for mobile L1/L2 cache locality
+    let end_proj = project_to_uv_and_lin_z(origin + sun_dir * ray_len);
+    let end_px = length((end_proj.xy - uv) * u.screen_params.xy);
+    let max_px = u.screen_params.y * 0.15;
+    if (end_px > max_px && end_px > 1e-3) {
+        ray_len = ray_len * (max_px / end_px);
+    }
+    if (ray_len <= n_bias * 1.25) {
+        return 1.0;
+    }
+
+    const CS_STEPS: i32 = 8;
+    let step_dt = ray_len / f32(CS_STEPS);
+    let step_thick = max(eff_thick, step_dt * 1.25);
+    var shadow_occ = 0.0;
+
+    for (var s = 0; s < CS_STEPS; s = s + 1) {
+        let frac = (f32(s) + 0.35 + 0.65 * jitter) / f32(CS_STEPS);
+        let t = frac * ray_len;
+        let rp = origin + sun_dir * t;
+        let proj = project_to_uv_and_lin_z(rp);
+        let r_uv = proj.xy;
+        let ray_lin_z = proj.z;
+
+        if (any(r_uv < vec2<f32>(0.0)) || any(r_uv > vec2<f32>(1.0)) || ray_lin_z <= near_z) {
+            break;
+        }
+
+        let px_travel = length((r_uv - uv) * u.screen_params.xy);
+        if (px_travel < 1.25) {
+            continue;
+        }
+
+        // Adaptive mip 0/1: mip 0 directly for near taps, mip 1 conservative gate -> mip 0 verify for wider taps
+        var check_fine = true;
+        if (s >= 4) {
+            let coarse_d = load_hiz(r_uv, 1);
+            if (coarse_d >= 0.99999 || ray_lin_z < linearize_depth(coarse_d)) {
+                check_fine = false;
+            }
+        }
+        if (check_fine) {
+            let sample_d = load_hiz(r_uv, 0);
+            if (sample_d < 0.99999) {
+                let sample_z = linearize_depth(sample_d);
+                let delta_z = ray_lin_z - sample_z;
+                if (delta_z > 0.0 && delta_z < step_thick) {
+                    let ray_fade = 1.0 - smoothstep(0.65, 1.0, frac);
+                    let edge_d = min(min(r_uv.x, 1.0 - r_uv.x), min(r_uv.y, 1.0 - r_uv.y));
+                    let border_fade = smoothstep(0.0, 0.05, edge_d);
+                    let thick_fade = 1.0 - smoothstep(step_thick * 0.6, step_thick, delta_z);
+                    let occ = ray_fade * border_fade * thick_fade;
+                    shadow_occ = max(shadow_occ, occ);
+                    if (shadow_occ >= 0.95) { break; }
+                }
+            }
+        }
+    }
+
+    return clamp(1.0 - shadow_occ, 0.0, 1.0);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -623,13 +715,23 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         spec_occ = pow(max(spec_occ_raw, 1e-4), spec_occ_k);
     }
 
-    // Primary directional light voxel visibility (shadows Cornell Box interior & parkour overhangs)
+    // Hybrid VX + Screen-Space Contact/Detail Shadows (SSCS) toward primary directional light (no shadow maps)
     var sun_vis = 1.0;
     if (i32(u.light_count.x + 0.5) > 0 && u.lights_dir[0].w > 0.001) {
         let L0 = normalize(u.lights_dir[0].xyz);
-        if (dot(N, L0) > 0.0) {
-            let sun_origin = P + N * (voxel_size * 1.6) + L0 * (voxel_size * 0.8);
-            sun_vis = trace_sun_visibility(sun_origin, L0, voxel_size, extent, voxel_center, jitter);
+        if (dot(N, L0) > 0.02) {
+            let sun_origin = P + N * (voxel_size * 1.5) + L0 * (voxel_size * 0.75);
+            let vx_vis = trace_sun_visibility(sun_origin, L0, voxel_size, extent, voxel_center, jitter);
+            let cs_str = clamp(u.gi_params5.x, 0.0, 1.0);
+            var sscs_vis = 1.0;
+            if (cs_str > 0.001 && vx_vis > 0.02) {
+                let raw_cs = trace_contact_shadow(
+                    P, N, L0, uv, view_z, near_z, pixel_world,
+                    max(u.gi_params5.y, 1e-5), max(u.gi_params5.z, 1e-5), jitter
+                );
+                sscs_vis = mix(1.0, raw_cs, cs_str);
+            }
+            sun_vis = min(vx_vis, sscs_vis);
         }
     }
 
