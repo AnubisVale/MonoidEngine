@@ -19,5 +19,7 @@ public final class NativeBridge {
     public static native boolean nativeOnPointerDown(long h, float x, float y);
     public static native void nativeOnPointerDrag(long h, float x, float y);
     public static native void nativeOnPointerUp(long h);
+    public static native String nativePollKeyboardRequest(long h);
+    public static native void nativeSubmitFieldEdit(long h, int entityIdx, int entityGen, int component, int fieldIdx, boolean isInt, float floatVal, int intVal);
     public static native void nativeSetPaused(long h, boolean paused);
 }

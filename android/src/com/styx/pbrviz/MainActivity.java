@@ -1,18 +1,26 @@
 package com.styx.pbrviz;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.text.InputType;
 import android.view.Choreographer;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -22,6 +30,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
     TextView hud;
     HandlerThread renderThread;
     Handler renderHandler;
+    AlertDialog activeKeyboardDialog;
     volatile boolean surfaceReady = false;
     volatile boolean resumed = false;
     volatile boolean framePosted = false;
@@ -83,6 +92,88 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
     @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (f) hideSystemUi(); }
+
+    void showFieldKeyboardDialog(String payload) {
+        String[] parts = payload.split("\\|", 7);
+        if (parts.length < 7) return;
+        final int entityIdx = Integer.parseInt(parts[0]);
+        final int entityGen = Integer.parseInt(parts[1]);
+        final int component = Integer.parseInt(parts[2]);
+        final int fieldIdx = Integer.parseInt(parts[3]);
+        final boolean isInt = "1".equals(parts[4]);
+        final String label = parts[5];
+        final String currentText = parts[6];
+
+        if (activeKeyboardDialog != null && activeKeyboardDialog.isShowing()) {
+            activeKeyboardDialog.dismiss();
+        }
+
+        final EditText input = new EditText(this);
+        input.setInputType(isInt
+            ? (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED)
+            : (InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL));
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setSingleLine(true);
+        input.setText(currentText);
+        input.setSelectAllOnFocus(true);
+        input.setPadding(dp(18), dp(14), dp(18), dp(14));
+
+        final Runnable commit = new Runnable() {
+            @Override public void run() {
+                String txt = input.getText().toString().trim();
+                try {
+                    if (isInt) {
+                        int iv = Integer.parseInt(txt);
+                        if (handle != 0) NativeBridge.nativeSubmitFieldEdit(handle, entityIdx, entityGen, component, fieldIdx, true, (float) iv, iv);
+                    } else {
+                        float fv = Float.parseFloat(txt);
+                        if (handle != 0) NativeBridge.nativeSubmitFieldEdit(handle, entityIdx, entityGen, component, fieldIdx, false, fv, Math.round(fv));
+                    }
+                } catch (NumberFormatException ignored) {}
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+                if (activeKeyboardDialog != null) activeKeyboardDialog.dismiss();
+                hideSystemUi();
+            }
+        };
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert);
+        builder.setTitle(label);
+        builder.setView(input);
+        builder.setPositiveButton("Apply", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) { commit.run(); }
+        });
+        builder.setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) {
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+                hideSystemUi();
+            }
+        });
+        builder.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) { hideSystemUi(); }
+        });
+
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    commit.run();
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        activeKeyboardDialog = builder.create();
+        if (activeKeyboardDialog.getWindow() != null) {
+            activeKeyboardDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        activeKeyboardDialog.show();
+        input.requestFocus();
+        input.selectAll();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+    }
 
     void setupTouch() {
         final GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
@@ -182,7 +273,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
         framePosted = false;
         if (!resumed) return;
         if (surfaceReady) renderHandler.post(frameRunnable);
-        hud.setText(NativeBridge.nativeGetBackendInfo(handle));
+        if (handle != 0) {
+            hud.setText(NativeBridge.nativeGetBackendInfo(handle));
+            String kbdReq = NativeBridge.nativePollKeyboardRequest(handle);
+            if (kbdReq != null && !kbdReq.isEmpty()) {
+                showFieldKeyboardDialog(kbdReq);
+            }
+        }
         postFrame();
     }
     void postFrame() {

@@ -7,6 +7,7 @@ use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec3A};
 use crate::input_state::InputFrame;
 use crate::scheduler::{BatchPool, BATCH_SIZE};
 use crate::mesh;
+use crate::inspector::{InspectorState, NameStore};
 use crate::ui::{Canvas, CanvasStore, MaterialParams, RectTransform, RectTransformStore, UIButton, UIButtonStore, UIImage, UIImageStore, UISlider, UISliderStore, UIText, UITextStore, UiPointerState};
 
 pub const NONE: u32 = u32::MAX;
@@ -338,6 +339,8 @@ pub struct World {
     pub ui_buttons: UIButtonStore,
     pub material: MaterialParams,
     pub ui_pointer: UiPointerState,
+    pub names: NameStore,
+    pub inspector: InspectorState,
     pub player: Entity,
 }
 
@@ -359,6 +362,7 @@ impl World {
         self.ui_texts.remove(e);
         self.ui_sliders.remove(e);
         self.ui_buttons.remove(e);
+        self.names.remove(e);
         if had_t { self.spinners.relink(&self.transforms); self.buttons.relink(&self.transforms); self.renderables.relink(&self.transforms); }
         if had_t || had_i { self.controllers.relink(&self.transforms, &self.inputs); }
         true
@@ -422,6 +426,10 @@ impl World {
         r
     }
 
+    pub fn insert_name(&mut self, e: Entity, label: impl Into<String>) {
+        if !self.entities.is_alive(e) { return; }
+        self.names.insert(e, label);
+    }
     pub fn insert_canvas(&mut self, e: Entity, c: Canvas) {
         if !self.entities.is_alive(e) { return; }
         self.canvases.insert(e, c);
@@ -638,6 +646,7 @@ impl Default for World {
             ui_images: UIImageStore::default(), ui_texts: UITextStore::default(),
             ui_sliders: UISliderStore::default(), ui_buttons: UIButtonStore::default(),
             material: MaterialParams::default(), ui_pointer: UiPointerState::default(),
+            names: NameStore::default(), inspector: InspectorState::default(),
             player: Entity::INVALID,
         }
     }

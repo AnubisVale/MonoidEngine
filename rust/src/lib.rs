@@ -8,6 +8,7 @@ pub mod input_state;
 pub mod scheduler;
 pub mod font_sdf;
 pub mod ui;
+pub mod inspector;
 
 #[cfg(target_os = "android")]
 mod android;

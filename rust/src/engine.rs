@@ -8,6 +8,7 @@ use crate::triple_buffer::{Consumer, Producer, TripleBuffer};
 use crate::ecs::{NONE};
 use crate::scheduler::{BatchPool, Scheduler, TickContext};
 use crate::tap_queue::{tap_queue, Ray, TapConsumer, TapProducer};
+use crate::inspector::{apply_field_edit, field_edit_queue, spawn_inspector_canvas, FieldEdit, FieldEditConsumer, FieldEditProducer, KeyboardEditRequest, KeyboardRequestMailbox};
 use crate::ui::{collect_ui_instances, pointer_queue, srgb_to_linear, sync_all_sliders_from_material, Canvas, MaterialParam, MaterialParams, PointerConsumer, PointerEvent, PointerProducer, RectTransform, TextAlign, UIButton, UIButtonAction, UIImage, UISlider, UIText, UiHitTarget, UiInstance};
 #[cfg(test)]
 use glam::Mat4;
@@ -66,6 +67,8 @@ pub struct EngineHandle {
     pub consumer: Consumer<RenderSnapshot>,
     taps: TapProducer,
     pointer: PointerProducer,
+    field_edits: FieldEditProducer,
+    kbd_mailbox: Arc<KeyboardRequestMailbox>,
     pub input: Arc<InputBridge>,
 }
 
@@ -74,6 +77,10 @@ impl EngineHandle {
     pub fn push_tap(&self, ray: Ray) -> bool { self.taps.push(ray) }
     /// Queue a world-space UI pointer event (Down / Drag / Up) (lock-free).
     pub fn push_pointer(&self, ev: PointerEvent) -> bool { self.pointer.push(ev) }
+    /// Queue a parsed float/int edit from the Android keyboard (lock-free).
+    pub fn push_field_edit(&self, edit: FieldEdit) -> bool { self.field_edits.push(edit) }
+    /// Poll for a pending keyboard edit request (single atomic load when idle).
+    pub fn poll_keyboard_request(&self) -> Option<KeyboardEditRequest> { self.kbd_mailbox.take_pending() }
 }
 
 impl EngineHandle {
@@ -88,13 +95,19 @@ impl EngineHandle {
         let (r, p) = (running.clone(), paused.clone());
         let (tap_tx, tap_rx) = tap_queue();
         let (ptr_tx, ptr_rx) = pointer_queue();
+        let (edit_tx, edit_rx) = field_edit_queue();
+        let kbd_mailbox = Arc::new(KeyboardRequestMailbox::new());
+        let kbd_c = kbd_mailbox.clone();
         let input = Arc::new(InputBridge::new());
         let input2 = input.clone();
         let join = std::thread::Builder::new()
             .name("ecs-engine".into())
-            .spawn(move || engine_main(producer, tap_rx, ptr_rx, input2, r, p))
+            .spawn(move || engine_main(producer, tap_rx, ptr_rx, edit_rx, kbd_c, input2, r, p))
             .expect("spawn ecs-engine thread");
-        EngineHandle { join: Some(join), running, paused, consumer, taps: tap_tx, pointer: ptr_tx, input }
+        EngineHandle {
+            join: Some(join), running, paused, consumer,
+            taps: tap_tx, pointer: ptr_tx, field_edits: edit_tx, kbd_mailbox, input,
+        }
     }
     pub fn set_paused(&self, paused: bool) { self.paused.store(paused, Ordering::Release); }
     pub fn shutdown(&mut self) {
@@ -113,6 +126,7 @@ pub struct SceneEntities {
     pub child_cube: Entity,
     pub player: Entity,
     pub canvas: Entity,
+    pub inspector_canvas: Entity,
     pub sliders: [Entity; 5],
     pub buttons: [Entity; 4],
 }
@@ -123,6 +137,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     use crate::ecs::{Button, CharacterController, Spinner, Transform};
     // The rotating cube: origin, unit scale, oblique spin axis so every face catches the studio lights.
     let cube = world.spawn();
+    world.insert_name(cube, "Main Cube");
     world.insert_transform(cube, Transform::default());
     world.insert_spinner(cube, Spinner { axis: Vec3A::new(0.35, 1.0, 0.22).normalize(), speed: 1.1 });
     // The cube is a 3D button: starts as beveled cube (toggled = 0, morph = 0).
@@ -130,6 +145,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_renderable(cube, 0);
     // Second cube: child of the main cube, offset in the parent's local space, spinning on its own axis.
     let child = world.spawn();
+    world.insert_name(child, "Child Cube");
     world.insert_transform(child, Transform { pos: Vec3A::new(1.65, 0.0, 0.0), scale: Vec3A::splat(0.42), ..Default::default() });
     world.insert_spinner(child, Spinner { axis: Vec3A::new(-0.2, 1.0, 0.5).normalize(), speed: 2.4 });
     // Its own Button: tapping it morphs only this cube. Hit sphere scaled to the small cube.
@@ -138,12 +154,14 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.set_parent(child, cube).expect("child cube parents to main cube");
     // Player camera entity: at (0, 0, 4.2) looking down -Z so both cubes are in frame. Free-fly, no gravity.
     let player = world.spawn();
+    world.insert_name(player, "Player");
     world.insert_transform(player, Transform { pos: PLAYER_START.into(), ..Default::default() });
     world.insert_user_input(player);
     world.insert_controller(player, CharacterController::default());
     world.player = player;
     let (canvas, sliders, buttons) = spawn_material_editor_canvas(world);
-    SceneEntities { main_cube: cube, child_cube: child, player, canvas, sliders, buttons }
+    let inspector_canvas = spawn_inspector_canvas(world, cube, canvas);
+    SceneEntities { main_cube: cube, child_cube: child, player, canvas, inspector_canvas, sliders, buttons }
 }
 
 /// Build the floating in-world PBR + emission Material Editor Canvas beside the cubes.
@@ -154,6 +172,7 @@ pub fn spawn_material_editor_canvas(world: &mut World) -> (Entity, [Entity; 5], 
     let ppu = 400.0f32;
 
     let canvas = world.spawn();
+    world.insert_name(canvas, "Material Editor");
     world.insert_transform(canvas, Transform {
         pos: Vec3A::new(-2.35, 0.0, 0.6),
         rot: Quat::from_rotation_y(0.42),
@@ -361,7 +380,7 @@ pub fn spawn_material_editor_canvas(world: &mut World) -> (Entity, [Entity; 5], 
     (canvas, sliders, buttons)
 }
 
-fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx: PointerConsumer, input: Arc<InputBridge>, running: Arc<AtomicBool>, paused: Arc<AtomicBool>) {
+fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx: PointerConsumer, edit_rx: FieldEditConsumer, kbd_mailbox: Arc<KeyboardRequestMailbox>, input: Arc<InputBridge>, running: Arc<AtomicBool>, paused: Arc<AtomicBool>) {
     let tid = current_tid();
     let mut world = World::default();
     // Persistent execution engine: worker pool + system DAG scheduler, owned by this thread.
@@ -372,6 +391,7 @@ fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx
     let _scene = spawn_scene(&mut world);
     let mut rays: Vec<Ray> = Vec::with_capacity(64);
     let mut ptr_events: Vec<PointerEvent> = Vec::with_capacity(64);
+    let mut field_edits: Vec<FieldEdit> = Vec::with_capacity(32);
     // initial matrices
     world.tick(0.0, &pool, &sched, &mut ctx);
 
@@ -397,6 +417,14 @@ fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx
         }
         taps.drain(&mut rays);
         ptr_rx.drain(&mut ptr_events);
+        edit_rx.drain(&mut field_edits);
+        if !field_edits.is_empty() {
+            for fe in &field_edits {
+                if apply_field_edit(&mut world, fe.id, fe.value) {
+                    world.inspector.refresh_tick = 7; // refresh displayed text immediately next tick
+                }
+            }
+        }
         let frame = input.drain();
         if frame.reset { reset_player(&mut world); }
         ctx.input = frame;
@@ -407,6 +435,9 @@ fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx
         world.tick(dt, &pool, &sched, &mut ctx);
         ctx.rays = &[];
         ctx.pointer_events = &[];
+        if let Some(req) = world.inspector.pending_keyboard_request.take() {
+            kbd_mailbox.publish(req);
+        }
         if !rays.is_empty() {
             log::info!("ecs-engine: {} tap ray(s), {} button hit(s)", rays.len(), ctx.button_hits);
         }
@@ -474,7 +505,7 @@ mod tests {
         assert!(s.entity_count > 10, "cubes + player + material editor canvas UI");
         assert_eq!(s.instances.len(), 2);
         assert!(!s.ui_instances.is_empty(), "in-world UI instances published");
-        assert_eq!(s.ui_hit_targets.len(), 9, "5 sliders + 4 preset buttons");
+        assert!(s.ui_hit_targets.len() >= 9, "material editor + inspector interactive targets");
         assert!(s.tick_count > 5, "ticks {}", s.tick_count);
         assert!(s.engine_tid != 0);
         assert_ne!(s.instances[0].model, Mat4::IDENTITY.to_cols_array_2d(), "cube should have rotated");

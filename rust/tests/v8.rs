@@ -197,7 +197,7 @@ fn collect_ui_instances_produces_pbr_quads_glyphs_and_hit_targets() {
     let glyph_quads = insts.iter().filter(|i| i.emissive[3] >= 0.5).count();
     assert!(rect_quads >= 20, "panel + 5*(track+fill+knob) + 4 buttons = {rect_quads}");
     assert!(glyph_quads >= 50, "header + labels + values + button titles = {glyph_quads}");
-    assert_eq!(targets.len(), 9, "5 sliders + 4 buttons");
+    assert!(targets.len() >= 9, "material editor (9) + inspector targets");
 
     // Hit test a slider center via UiHitTarget
     let r = w.rects.local_rect[w.rects.dense_of(s.sliders[2]).unwrap()];

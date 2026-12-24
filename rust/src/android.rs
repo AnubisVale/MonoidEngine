@@ -172,3 +172,47 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeOnPointerUp(_e: J
         a.engine.push_pointer(PointerEvent::Up);
     })
 }
+
+/// Poll for a pending native keyboard edit request triggered by clicking an Inspector field pill.
+/// Returns "" when idle (single atomic load), or "idx|gen|comp|field|is_int|label|current_text".
+#[no_mangle]
+pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativePollKeyboardRequest<'l>(e: JNIEnv<'l>, _c: JClass<'l>, h: jlong) -> JString<'l> {
+    let payload = with(h, String::new(), |m| {
+        let a = &*m.lock().unwrap_or_else(|p| p.into_inner());
+        match a.engine.poll_keyboard_request() {
+            Some(r) => format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                r.entity_idx, r.entity_gen, r.component, r.field_idx,
+                if r.is_int { 1 } else { 0 }, r.label, r.current_text
+            ),
+            None => String::new(),
+        }
+    });
+    e.new_string(payload).unwrap_or_default()
+}
+
+/// Submit a parsed float or int field edit from the Android keyboard into the lock-free FieldEditQueue.
+#[no_mangle]
+pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeSubmitFieldEdit(
+    _e: JNIEnv, _c: JClass, h: jlong,
+    entity_idx: jint, entity_gen: jint, component: jint, field_idx: jint,
+    is_int: jboolean, float_val: jfloat, int_val: jint,
+) {
+    with(h, (), |m| {
+        let a = &*m.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(comp) = crate::inspector::ComponentKind::from_u8(component as u8) {
+            let id = crate::inspector::FieldId {
+                entity: crate::ecs::Entity { index: entity_idx as u32, generation: entity_gen as u32 },
+                component: comp,
+                field_idx: field_idx as u8,
+            };
+            let value = if is_int != 0 {
+                crate::inspector::FieldValue::Int(int_val)
+            } else {
+                crate::inspector::FieldValue::Float(float_val)
+            };
+            a.engine.push_field_edit(crate::inspector::FieldEdit { id, value });
+        }
+    })
+}
+

@@ -637,6 +637,12 @@ pub enum UIButtonAction {
     PresetMatte,
     ResetMaterial,
     ToggleMorph,
+    InspectorSelect(Entity),
+    InspectorToggleCollapse(Entity),
+    InspectorToggleComponent(Entity, u8),
+    InspectorScrollLeft(i8),
+    InspectorScrollRight(i8),
+    InspectorEditField(Entity, u8, u8),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -915,6 +921,49 @@ fn execute_button_action(world: &mut World, action: UIButtonAction) {
         UIButtonAction::ResetMaterial => { world.material.reset(); sync_all_sliders_from_material(world); }
         UIButtonAction::ToggleMorph => {
             for t in &mut world.buttons.toggled { *t ^= 1; }
+        }
+        UIButtonAction::InspectorSelect(e) => {
+            world.inspector.selected_entity = Some(e);
+            world.inspector.right_scroll = 0;
+            world.inspector.dirty = true;
+        }
+        UIButtonAction::InspectorToggleCollapse(e) => {
+            if !world.inspector.collapsed.remove(&e) {
+                world.inspector.collapsed.insert(e);
+            }
+            world.inspector.dirty = true;
+        }
+        UIButtonAction::InspectorToggleComponent(e, comp_u8) => {
+            if let Some(c) = crate::inspector::ComponentKind::from_u8(comp_u8) {
+                if !world.inspector.collapsed_components.remove(&(e, c)) {
+                    world.inspector.collapsed_components.insert((e, c));
+                }
+                world.inspector.dirty = true;
+            }
+        }
+        UIButtonAction::InspectorScrollLeft(delta) => {
+            if delta < 0 {
+                world.inspector.left_scroll = world.inspector.left_scroll.saturating_sub(3);
+            } else {
+                world.inspector.left_scroll = world.inspector.left_scroll.saturating_add(3);
+            }
+            world.inspector.dirty = true;
+        }
+        UIButtonAction::InspectorScrollRight(delta) => {
+            if delta < 0 {
+                world.inspector.right_scroll = world.inspector.right_scroll.saturating_sub(3);
+            } else {
+                world.inspector.right_scroll = world.inspector.right_scroll.saturating_add(3);
+            }
+            world.inspector.dirty = true;
+        }
+        UIButtonAction::InspectorEditField(e, comp_u8, field_idx) => {
+            if let Some(component) = crate::inspector::ComponentKind::from_u8(comp_u8) {
+                crate::inspector::request_field_keyboard_edit(
+                    world,
+                    crate::inspector::FieldId { entity: e, component, field_idx },
+                );
+            }
         }
     }
 }
