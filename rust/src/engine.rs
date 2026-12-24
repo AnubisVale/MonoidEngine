@@ -110,7 +110,13 @@ impl EngineHandle {
         let input2 = input.clone();
         let join = std::thread::Builder::new()
             .name("ecs-engine".into())
-            .spawn(move || engine_main(producer, tap_rx, ptr_rx, edit_rx, kbd_c, input2, r, p))
+            .spawn(move || {
+                if let Err(err) = crate::logging::guard_boundary("ecs_engine_thread", std::panic::AssertUnwindSafe(move || {
+                    engine_main(producer, tap_rx, ptr_rx, edit_rx, kbd_c, input2, r, p);
+                })) {
+                    log::error!("ecs-engine thread terminated with error: {err}");
+                }
+            })
             .expect("spawn ecs-engine thread");
         EngineHandle {
             join: Some(join), running, paused, consumer,
