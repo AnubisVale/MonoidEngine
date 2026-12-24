@@ -162,6 +162,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         var diff_acc = vec4<f32>(0.0);
         var spec_acc = vec3<f32>(0.0);
         var w_sum = 0.0;
+        var max_norm_match = 0.0;
 
         for (var dy = 0; dy < 2; dy = dy + 1) {
             for (var dx = 0; dx < 2; dx = dx + 1) {
@@ -174,11 +175,15 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
                 let hn_raw = textureLoad(t_normal_rough, f_xy, 0).xyz;
                 let hn_len = length(hn_raw);
                 let hn = select(N, hn_raw / max(hn_len, 1e-5), hn_len > 0.1);
+                let n_dot = max(dot(N, hn), 0.0);
                 let bil_x = select(1.0 - f.x, f.x, dx == 1);
                 let bil_y = select(1.0 - f.y, f.y, dy == 1);
                 let rel_dz = abs(lin_z - h_lin_z) / max(lin_z, 0.1);
                 let w_depth = exp(-rel_dz * 30.0);
-                let w_norm = pow(max(dot(N, hn), 0.0), 8.0);
+                let w_norm = pow(n_dot, 8.0);
+                if (rel_dz < 0.06) {
+                    max_norm_match = max(max_norm_match, n_dot);
+                }
                 let w = bil_x * bil_y * w_depth * w_norm;
                 diff_acc = diff_acc + textureLoad(t_gi_diffuse, hc, 0) * w;
                 spec_acc = spec_acc + textureLoad(t_gi_specular, hc, 0).rgb * w;
@@ -186,16 +191,24 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
             }
         }
 
+        let R_fallback = reflect(-V, N);
+        let env_diff_fb = irradiance(N) * u.sky_params.y;
+        let env_spec_fb = studio_env(R_fallback, rough) * u.sky_params.y;
+
         if (w_sum > 1e-4) {
-            gi_diff = diff_acc.rgb / w_sum;
-            ao = clamp(diff_acc.a / w_sum, 0.0, 1.0);
-            gi_spec = spec_acc / w_sum;
+            let up_diff = diff_acc.rgb / w_sum;
+            let up_ao = clamp(diff_acc.a / w_sum, 0.0, 1.0);
+            let up_spec = spec_acc / w_sum;
+            // On narrow chamfered bevels whose normal doesn't match any half-res neighbor,
+            // smoothly fall back to analytical studio IBL instead of stamping mismatched 2x2 SSR blocks.
+            let bevel_trust = smoothstep(0.76, 0.94, max_norm_match);
+            gi_diff = mix(env_diff_fb, up_diff, bevel_trust);
+            ao = mix(1.0, up_ao, bevel_trust);
+            gi_spec = mix(env_spec_fb, up_spec, bevel_trust);
         } else {
-            let nearest = clamp(xy / 2, vec2<i32>(0), half_dims - vec2<i32>(1));
-            let d_samp = textureLoad(t_gi_diffuse, nearest, 0);
-            gi_diff = d_samp.rgb;
-            ao = clamp(d_samp.a, 0.0, 1.0);
-            gi_spec = textureLoad(t_gi_specular, nearest, 0).rgb;
+            gi_diff = env_diff_fb;
+            ao = 1.0;
+            gi_spec = env_spec_fb;
         }
     } else {
         // GI disabled: Render Graph culled Hi-Z / Voxel / GI Resolve; evaluate pure Studio IBL cleanly.

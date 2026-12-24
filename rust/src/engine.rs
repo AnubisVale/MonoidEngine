@@ -9,10 +9,10 @@ use glam::Quat;
 use crate::scheduler::{BatchPool, Scheduler, TickContext};
 use crate::tap_queue::{tap_queue, Ray, TapConsumer, TapProducer};
 use crate::inspector::{apply_field_edit, field_edit_queue, spawn_inspector_canvas, FieldEdit, FieldEditConsumer, FieldEditProducer, KeyboardEditRequest, KeyboardRequestMailbox};
-use crate::ui::{collect_ui_instances, pointer_queue, srgb_to_linear, sync_all_sliders_from_material, Canvas, MaterialParam, PointerConsumer, PointerEvent, PointerProducer, RectTransform, TextAlign, UIButton, UIButtonAction, UIImage, UISlider, UIText, UiHitTarget, UiInstance};
+use crate::ui::{collect_ui_instances, pointer_queue, srgb_to_linear, PointerConsumer, PointerEvent, PointerProducer, UiHitTarget, UiInstance};
 #[cfg(test)]
 use glam::Mat4;
-use glam::{Vec2, Vec3, Vec3A};
+use glam::{Vec3, Vec3A};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -134,15 +134,12 @@ pub struct SceneEntities {
     pub floor: Entity,
     pub test_objects: [Entity; 8],
     pub player: Entity,
-    pub canvas: Entity,
     pub inspector_canvas: Entity,
     pub skybox: Entity,
     pub gi: Entity,
     pub key_light: Entity,
     pub fill_light: Entity,
     pub rim_light: Entity,
-    pub sliders: [Entity; 5],
-    pub buttons: [Entity; 4],
 }
 
 /// Default scene: spinning main cube (3D button), a smaller child cube parented to it that spins on its
@@ -202,38 +199,39 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         world.materials.insert(e, mat);
         e
     };
+    // 8 diverse BSDF test objects arranged cleanly on the 10x10 Floor, completely clear of the Inspector Canvas.
     let test_objects = [
-        spawn_prop(world, "Mirror Chrome", Vec3::new(-1.60, -1.22, -1.50), 0.35, PbrMaterial {
+        spawn_prop(world, "Mirror Chrome", Vec3::new(-2.10, -1.22, -1.60), 0.35, PbrMaterial {
             base_color: [0.95, 0.96, 0.98].map(srgb_to_linear), hue: 210.0,
             metallic: 1.0, roughness: 0.05, ..Default::default()
         }),
-        spawn_prop(world, "Brushed Copper", Vec3::new(-0.55, -1.22, -2.00), -0.25, PbrMaterial {
+        spawn_prop(world, "Brushed Copper", Vec3::new(-0.75, -1.22, -2.25), -0.25, PbrMaterial {
             base_color: [0.92, 0.48, 0.34].map(srgb_to_linear), hue: 14.0,
             metallic: 1.0, roughness: 0.28, anisotropy: 0.78, anisotropy_rotation: 30.0, ..Default::default()
         }),
-        spawn_prop(world, "Rough Gunmetal", Vec3::new(0.55, -1.22, -2.00), 0.40, PbrMaterial {
+        spawn_prop(world, "Rough Gunmetal", Vec3::new(0.75, -1.22, -2.25), 0.40, PbrMaterial {
             base_color: [0.38, 0.40, 0.44].map(srgb_to_linear), hue: 220.0,
             metallic: 0.95, roughness: 0.62, ..Default::default()
         }),
-        spawn_prop(world, "Clearcoat Ruby", Vec3::new(1.60, -1.22, -1.50), -0.35, PbrMaterial {
+        spawn_prop(world, "Clearcoat Ruby", Vec3::new(2.10, -1.22, -1.60), -0.35, PbrMaterial {
             base_color: [0.78, 0.06, 0.08].map(srgb_to_linear), hue: 358.0,
             metallic: 0.0, roughness: 0.42, clearcoat: 1.0, clearcoat_roughness: 0.06, clearcoat_ior: 1.65,
             subsurface: 0.35, subsurface_color: [0.95, 0.12, 0.08], ..Default::default()
         }),
-        spawn_prop(world, "Matte Ceramic", Vec3::new(-1.25, -1.22, 1.55), 0.20, PbrMaterial {
+        spawn_prop(world, "Matte Ceramic", Vec3::new(-1.40, -1.22, 1.75), 0.20, PbrMaterial {
             base_color: [0.85, 0.78, 0.68].map(srgb_to_linear), hue: 35.0,
             metallic: 0.0, roughness: 0.88, ..Default::default()
         }),
-        spawn_prop(world, "Emissive Beacon", Vec3::new(1.25, -1.22, 1.55), -0.20, PbrMaterial {
+        spawn_prop(world, "Emissive Beacon", Vec3::new(0.45, -1.22, 1.90), -0.20, PbrMaterial {
             base_color: [0.12, 0.75, 0.95].map(srgb_to_linear), hue: 194.0,
             metallic: 0.0, roughness: 0.35, emissive: [0.35, 3.2, 4.5], ..Default::default()
         }),
-        spawn_prop(world, "Iridescent Titanium", Vec3::new(-2.35, -1.22, 0.20), 0.45, PbrMaterial {
+        spawn_prop(world, "Iridescent Titanium", Vec3::new(-2.60, -1.22, 0.15), 0.45, PbrMaterial {
             base_color: [0.74, 0.76, 0.80].map(srgb_to_linear), hue: 215.0,
             metallic: 0.95, roughness: 0.18,
             iridescence: 1.0, iridescence_ior: 1.6, iridescence_thickness_nm: 420.0, ..Default::default()
         }),
-        spawn_prop(world, "Velvet Plum", Vec3::new(2.35, -1.22, 0.20), -0.45, PbrMaterial {
+        spawn_prop(world, "Velvet Plum", Vec3::new(1.95, -1.22, 1.95), -0.45, PbrMaterial {
             base_color: [0.22, 0.06, 0.28], hue: 290.0,
             metallic: 0.0, roughness: 0.85,
             sheen_color: [0.95, 0.55, 0.90], sheen_roughness: 0.35, ..Default::default()
@@ -272,225 +270,8 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     // Fill and rim reproduce v9's derived studio lights (rim evaluated for a camera looking down -Z).
     let fill_light = spawn_light(world, "Fill Light", Vec3::new(-0.5217025, 0.4155714, -0.7450684), [0.55, 0.65, 0.85], 0.35);
     let rim_light = spawn_light(world, "Rim Light", Vec3::new(-0.4277464, -0.0416542, -0.9029385), [0.8, 0.85, 1.0], 0.6);
-    let (canvas, sliders, buttons) = spawn_material_editor_canvas(world);
-    let inspector_canvas = spawn_inspector_canvas(world, cube, canvas);
-    SceneEntities { main_cube: cube, child_cube: child, floor, test_objects, player, canvas, inspector_canvas, sliders, buttons, skybox, gi, key_light, fill_light, rim_light }
-}
-
-/// Build the floating in-world PBR + emission Material Editor Canvas beside the cubes.
-pub fn spawn_material_editor_canvas(world: &mut World) -> (Entity, [Entity; 5], [Entity; 4]) {
-    use crate::ecs::Transform;
-    let canvas_w = 640.0f32;
-    let canvas_h = 760.0f32;
-    let ppu = 400.0f32;
-
-    let canvas = world.spawn();
-    world.insert_name(canvas, "Material Editor");
-    world.insert_transform(canvas, Transform {
-        pos: Vec3A::new(-2.35, 0.0, 0.6),
-        rot: Quat::from_rotation_y(0.42),
-        scale: Vec3A::ONE,
-    });
-    world.insert_canvas(canvas, Canvas { width_px: canvas_w, height_px: canvas_h, pixels_per_unit: ppu });
-
-    // Frosted dark anodized PBR backing panel (catches studio IBL + directional lights).
-    let panel = world.spawn();
-    world.insert_transform(panel, Transform::default());
-    world.insert_rect(panel, RectTransform {
-        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-        anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 0.0, clips_children: true,
-    });
-    world.insert_ui_image(panel, UIImage {
-        color: [0.025, 0.032, 0.048, 0.90],
-        emissive: [0.008, 0.012, 0.022],
-        border_color: [0.28, 0.38, 0.54, 0.95],
-        metallic: 0.15,
-        roughness: 0.25,
-        corner_radius: 24.0,
-        border_width: 3.0,
-    });
-    world.set_parent(panel, canvas).unwrap();
-
-    // Header title
-    let header = world.spawn();
-    world.insert_transform(header, Transform::default());
-    world.insert_rect(header, RectTransform {
-        anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
-        anchored_pos: Vec2::new(0.0, -24.0), size_delta: Vec2::new(-48.0, 44.0), z_layer: 1.0, clips_children: false,
-    });
-    world.insert_ui_text(header, UIText {
-        text: "MATERIAL EDITOR".into(),
-        font_size: 32.0,
-        color: [0.90, 0.94, 1.0, 1.0],
-        emissive: [0.70, 0.85, 1.10],
-        metallic: 0.1, roughness: 0.25,
-        align: TextAlign::Center,
-    });
-    world.set_parent(header, panel).unwrap();
-
-    // 5 interactive PBR material sliders
-    let specs: [(&str, MaterialParam, f32, f32, [f32; 3]); 5] = [
-        ("METALLIC",   MaterialParam::Metallic,     0.00,   1.00, [0.25, 0.85, 1.35]),
-        ("ROUGHNESS",  MaterialParam::Roughness,    0.04,   1.00, [0.30, 0.95, 0.80]),
-        ("BASE HUE",   MaterialParam::BaseHue,      0.00, 360.00, [1.25, 0.75, 0.25]),
-        ("EXPOSURE",   MaterialParam::Exposure,     0.30,   3.00, [1.10, 0.95, 0.40]),
-        ("LIGHT AZIM", MaterialParam::LightAzimuth, 0.00, 360.00, [0.85, 0.55, 1.30]),
-    ];
-
-    let mut sliders = [Entity::NULL; 5];
-    for (idx, &(label, param, min_v, max_v, glow)) in specs.iter().enumerate() {
-        let row_y = -92.0 - idx as f32 * 104.0;
-
-        let row = world.spawn();
-        world.insert_transform(row, Transform::default());
-        world.insert_rect(row, RectTransform {
-            anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
-            anchored_pos: Vec2::new(0.0, row_y), size_delta: Vec2::new(-56.0, 86.0), z_layer: 1.0, clips_children: false,
-        });
-        world.set_parent(row, panel).unwrap();
-
-        let lbl = world.spawn();
-        world.insert_transform(lbl, Transform::default());
-        world.insert_rect(lbl, RectTransform {
-            anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(0.65, 1.0), pivot: Vec2::new(0.0, 1.0),
-            anchored_pos: Vec2::new(0.0, 0.0), size_delta: Vec2::new(0.0, 30.0), z_layer: 1.0, clips_children: false,
-        });
-        world.insert_ui_text(lbl, UIText {
-            text: label.into(),
-            font_size: 23.0,
-            color: [0.82, 0.88, 0.96, 1.0],
-            emissive: [0.42, 0.52, 0.70],
-            metallic: 0.1, roughness: 0.3,
-            align: TextAlign::Left,
-        });
-        world.set_parent(lbl, row).unwrap();
-
-        let val_e = world.spawn();
-        world.insert_transform(val_e, Transform::default());
-        world.insert_rect(val_e, RectTransform {
-            anchor_min: Vec2::new(0.65, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 1.0),
-            anchored_pos: Vec2::new(0.0, 0.0), size_delta: Vec2::new(0.0, 30.0), z_layer: 1.0, clips_children: false,
-        });
-        world.insert_ui_text(val_e, UIText {
-            text: crate::ui::format_param_value(param, crate::ui::get_editor_param(world, param)),
-            font_size: 23.0,
-            color: [0.95, 0.98, 1.0, 1.0],
-            emissive: [glow[0] * 0.75, glow[1] * 0.75, glow[2] * 0.75],
-            metallic: 0.1, roughness: 0.3,
-            align: TextAlign::Right,
-        });
-        world.set_parent(val_e, row).unwrap();
-
-        // Slider track
-        let track = world.spawn();
-        world.insert_transform(track, Transform::default());
-        world.insert_rect(track, RectTransform {
-            anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(1.0, 0.0), pivot: Vec2::new(0.5, 0.0),
-            anchored_pos: Vec2::new(0.0, 14.0), size_delta: Vec2::new(0.0, 18.0), z_layer: 1.0, clips_children: false,
-        });
-        world.insert_ui_image(track, UIImage {
-            color: [0.015, 0.020, 0.032, 0.96],
-            emissive: [0.005, 0.008, 0.014],
-            border_color: [0.18, 0.24, 0.34, 0.95],
-            metallic: 0.25, roughness: 0.35, corner_radius: 9.0, border_width: 2.0,
-        });
-        world.set_parent(track, row).unwrap();
-
-        // Active glowing emissive fill bar (width driven by anchor_max.x = t)
-        let fill = world.spawn();
-        world.insert_transform(fill, Transform::default());
-        world.insert_rect(fill, RectTransform {
-            anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.5, 1.0), pivot: Vec2::new(0.0, 0.5),
-            anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-        });
-        world.insert_ui_image(fill, UIImage {
-            color: [glow[0].min(1.0) * 0.4, glow[1].min(1.0) * 0.4, glow[2].min(1.0) * 0.4, 0.98],
-            emissive: [glow[0] * 0.85, glow[1] * 0.85, glow[2] * 0.85],
-            border_color: [0.0; 4],
-            metallic: 0.1, roughness: 0.2, corner_radius: 9.0, border_width: 0.0,
-        });
-        world.set_parent(fill, track).unwrap();
-
-        // Metallic PBR knob (X driven by anchor_min.x = anchor_max.x = t)
-        let knob = world.spawn();
-        world.insert_transform(knob, Transform::default());
-        world.insert_rect(knob, RectTransform {
-            anchor_min: Vec2::new(0.5, 0.5), anchor_max: Vec2::new(0.5, 0.5), pivot: Vec2::splat(0.5),
-            anchored_pos: Vec2::ZERO, size_delta: Vec2::new(34.0, 34.0), z_layer: 2.0, clips_children: false,
-        });
-        world.insert_ui_image(knob, UIImage {
-            color: [0.85, 0.88, 0.94, 1.0],
-            emissive: [glow[0] * 0.25, glow[1] * 0.25, glow[2] * 0.25],
-            border_color: [1.0, 1.0, 1.0, 1.0],
-            metallic: 0.85, roughness: 0.20, corner_radius: 17.0, border_width: 2.5,
-        });
-        world.set_parent(knob, track).unwrap();
-
-        world.insert_ui_slider(track, UISlider {
-            min: min_v, max: max_v, value: crate::ui::get_editor_param(world, param), target_param: param,
-            fill_entity: fill, knob_entity: knob, value_text_entity: val_e,
-        });
-        sliders[idx] = track;
-    }
-
-    // Bottom preset buttons row: CHROME, GOLD, MATTE, RESET
-    let btn_specs: [(&str, UIButtonAction, [f32; 4], [f32; 3]); 4] = [
-        ("CHROME", UIButtonAction::PresetChrome,  [0.14, 0.16, 0.20, 0.95], [0.18, 0.24, 0.34]),
-        ("GOLD",   UIButtonAction::PresetGold,    [0.24, 0.17, 0.05, 0.95], [0.42, 0.28, 0.06]),
-        ("MATTE",  UIButtonAction::PresetMatte,   [0.06, 0.16, 0.22, 0.95], [0.08, 0.28, 0.38]),
-        ("RESET",  UIButtonAction::ResetMaterial, [0.22, 0.08, 0.10, 0.95], [0.38, 0.12, 0.16]),
-    ];
-
-    let btn_row = world.spawn();
-    world.insert_transform(btn_row, Transform::default());
-    world.insert_rect(btn_row, RectTransform {
-        anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(1.0, 0.0), pivot: Vec2::new(0.5, 0.0),
-        anchored_pos: Vec2::new(0.0, 28.0), size_delta: Vec2::new(-56.0, 74.0), z_layer: 1.0, clips_children: false,
-    });
-    world.set_parent(btn_row, panel).unwrap();
-
-    let mut buttons = [Entity::NULL; 4];
-    for (i, &(title, action, col, em)) in btn_specs.iter().enumerate() {
-        let a0 = i as f32 * 0.25;
-        let a1 = (i + 1) as f32 * 0.25;
-        let b = world.spawn();
-        world.insert_transform(b, Transform::default());
-        world.insert_rect(b, RectTransform {
-            anchor_min: Vec2::new(a0, 0.0), anchor_max: Vec2::new(a1, 1.0), pivot: Vec2::splat(0.5),
-            anchored_pos: Vec2::ZERO, size_delta: Vec2::new(-12.0, 0.0), z_layer: 1.0, clips_children: false,
-        });
-        let lin_col = [srgb_to_linear(col[0]), srgb_to_linear(col[1]), srgb_to_linear(col[2]), col[3]];
-        world.insert_ui_image(b, UIImage {
-            color: lin_col,
-            emissive: em,
-            border_color: [0.45, 0.55, 0.72, 0.95],
-            metallic: 0.35, roughness: 0.25, corner_radius: 14.0, border_width: 2.0,
-        });
-        world.insert_ui_button(b, UIButton {
-            action, image_entity: b, base_color: lin_col, base_emissive: em,
-        });
-        world.set_parent(b, btn_row).unwrap();
-
-        let bt = world.spawn();
-        world.insert_transform(bt, Transform::default());
-        world.insert_rect(bt, RectTransform {
-            anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-            anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-        });
-        world.insert_ui_text(bt, UIText {
-            text: title.into(),
-            font_size: 21.0,
-            color: [0.95, 0.97, 1.0, 1.0],
-            emissive: [0.65, 0.72, 0.85],
-            metallic: 0.1, roughness: 0.25,
-            align: TextAlign::Center,
-        });
-        world.set_parent(bt, b).unwrap();
-        buttons[i] = b;
-    }
-
-    sync_all_sliders_from_material(world);
-    (canvas, sliders, buttons)
+    let inspector_canvas = spawn_inspector_canvas(world, cube);
+    SceneEntities { main_cube: cube, child_cube: child, floor, test_objects, player, inspector_canvas, skybox, gi, key_light, fill_light, rim_light }
 }
 
 fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx: PointerConsumer, edit_rx: FieldEditConsumer, kbd_mailbox: Arc<KeyboardRequestMailbox>, input: Arc<InputBridge>, running: Arc<AtomicBool>, paused: Arc<AtomicBool>) {
@@ -562,8 +343,6 @@ fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx
             window_ticks = 0;
             window_start = Instant::now();
         }
-        // Keep the Material Editor sliders in sync with Inspector edits / selection changes.
-        sync_all_sliders_from_material(&mut world);
         publish(&mut producer, &world, hz, tick_count, tid);
 
         let now = Instant::now();
@@ -645,7 +424,7 @@ mod tests {
         assert!(s.entity_count > 10, "cubes + player + material editor canvas UI");
         assert_eq!(s.instances.len(), 11);
         assert!(!s.ui_instances.is_empty(), "in-world UI instances published");
-        assert!(s.ui_hit_targets.len() >= 9, "material editor + inspector interactive targets");
+        assert!(!s.ui_hit_targets.is_empty(), "inspector interactive targets");
         assert!(s.tick_count > 5, "ticks {}", s.tick_count);
         assert!(s.engine_tid != 0);
         assert_ne!(s.instances[0].model, Mat4::IDENTITY.to_cols_array_2d(), "cube should have rotated");

@@ -103,15 +103,13 @@ fn inspector_hierarchy_collapse_expand_and_selection() {
     let s = spawn_scene(&mut w);
     w.tick(0.0, &pool, &sched, &mut ctx);
 
-    // Default: Main Cube expanded (shows Child Cube), Material Editor & Inspector collapsed
+    // Default: Main Cube expanded (shows Child Cube), Inspector collapsed
     let rows = build_visible_hierarchy(&w);
     let ents: Vec<Entity> = rows.iter().map(|r| r.0).collect();
     assert!(ents.contains(&s.main_cube));
     assert!(ents.contains(&s.child_cube), "Main Cube starts expanded so Child Cube is visible");
     assert!(ents.contains(&s.player));
-    assert!(ents.contains(&s.canvas));
     assert!(ents.contains(&s.inspector_canvas));
-    assert!(!ents.contains(&s.sliders[0]), "Material Editor starts collapsed");
 
     // Collapse Main Cube -> Child Cube disappears
     w.inspector.collapsed.insert(s.main_cube);
@@ -127,10 +125,10 @@ fn inspector_hierarchy_collapse_expand_and_selection() {
     let rows3 = build_visible_hierarchy(&w);
     assert!(rows3.iter().any(|r| r.0 == s.child_cube), "Child Cube visible again");
 
-    // Expand Material Editor -> its children appear
-    w.inspector.collapsed.remove(&s.canvas);
+    // Expand Inspector -> its child UI hierarchy appears
+    w.inspector.collapsed.remove(&s.inspector_canvas);
     let rows4 = build_visible_hierarchy(&w);
-    assert!(rows4.len() > rows3.len() + 5, "expanding Material Editor reveals its child UI hierarchy");
+    assert!(rows4.len() > rows3.len() + 5, "expanding Inspector reveals its child UI hierarchy");
 }
 
 #[test]

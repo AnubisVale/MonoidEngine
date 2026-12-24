@@ -12,7 +12,6 @@ fn snap(w: &World) -> RenderSnapshot {
 }
 fn fid(e: Entity, c: ComponentKind, i: u8) -> FieldId { FieldId { entity: e, component: c, field_idx: i } }
 fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
-fn slider_val(w: &World, e: Entity) -> f32 { w.ui_sliders.value[w.ui_sliders.dense_of(e).unwrap()] }
 
 #[test]
 fn scene_has_named_skybox_lights_camera_and_per_entity_materials() {
@@ -50,9 +49,7 @@ fn light_direction_comes_from_transform_rotation() {
     let expect = w.transforms.rot[w.transforms.dense_of(s.key_light).unwrap()] * Vec3::Z;
     let got = Vec3::from(sn.lights[0].dir_to_light);
     assert!((got - expect).length() < 1e-4, "{got:?} vs {expect:?}");
-    // and the azimuth slider follows the Inspector rotation
-    sync_all_sliders_from_material(&mut w);
-    assert!(close(slider_val(&w, s.sliders[4]), 90.0), "{}", slider_val(&w, s.sliders[4]));
+
     // azimuth slider rotates the key light, keeping elevation
     set_editor_param(&mut w, MaterialParam::LightAzimuth, 200.0);
     let sn = snap(&w);
@@ -132,60 +129,6 @@ fn inspector_reflection_and_clamps_for_new_components() {
     assert!(apply_field_edit(&mut w, fid(s.rim_light, ComponentKind::DirectionalLight, 3), FieldValue::Float(-1.0)));
     assert!(close(w.lights.intensity[w.lights.dense_of(s.rim_light).unwrap()], 0.0));
 }
-
-#[test]
-fn material_editor_targets_selection_and_stays_in_sync_with_inspector() {
-    let mut w = World::default();
-    let s = spawn_scene(&mut w);
-    let met = s.sliders[0];
-    // default target is Main Cube
-    assert_eq!(material_editor_target(&w), Some(s.main_cube));
-    let pool = pbrviz::scheduler::BatchPool::new();
-    let sched = pbrviz::scheduler::Scheduler::engine_default();
-    let mut ctx = pbrviz::scheduler::TickContext::new(pool.num_workers());
-    w.tick(0.0, &pool, &sched, &mut ctx);
-    w.inspector.selected_entity = Some(s.child_cube);
-    assert_eq!(material_editor_target(&w), Some(s.child_cube));
-    // slider edits the selected child only
-    let rd = w.rects.dense_of(met).unwrap();
-    let rect = w.rects.local_rect[rd];
-    let mid_y = (rect[1] + rect[3]) * 0.5;
-    let cd = w.canvases.dense_of(s.canvas).unwrap();
-    let td = w.transforms.dense_of(s.canvas).unwrap();
-    let wm = w.transforms.world_mat[td];
-    let ppu = w.canvases.pixels_per_unit[cd];
-    let px = Vec2px(rect[0] + (rect[2] - rect[0]) * 0.3, mid_y);
-    let lx = (px.0 - w.canvases.width_px[cd] * 0.5) / ppu;
-    let ly = (px.1 - w.canvases.height_px[cd] * 0.5) / ppu;
-    let o = wm.transform_point3(glam::Vec3::new(lx, ly, 0.0));
-    let n = wm.transform_vector3(glam::Vec3::Z).normalize();
-    ui_pointer_system(&[PointerEvent::Down((o + n * 2.0, -n)), PointerEvent::Up], &mut w);
-    assert!(close(w.materials.get(s.child_cube).unwrap().metallic, 0.3));
-    assert!(close(w.materials.get(s.main_cube).unwrap().metallic, 1.0));
-
-    // Inspector edit of the child's metallic moves the slider
-    assert!(apply_field_edit(&mut w, fid(s.child_cube, ComponentKind::PbrMaterial, 4), FieldValue::Float(0.65)));
-    assert!(close(slider_val(&w, met), 0.65));
-    // Selecting an entity without a material falls back to Main Cube
-    w.inspector.selected_entity = Some(s.skybox);
-    sync_all_sliders_from_material(&mut w);
-    assert_eq!(material_editor_target(&w), Some(s.main_cube));
-    assert!(close(slider_val(&w, met), 1.0));
-
-    // Exposure slider <-> Camera exposure
-    set_editor_param(&mut w, MaterialParam::Exposure, 2.2);
-    assert!(close(w.cameras.get(s.player).unwrap().exposure, 2.2));
-    assert!(apply_field_edit(&mut w, fid(s.player, ComponentKind::Camera, 3), FieldValue::Float(0.7)));
-    assert!(close(slider_val(&w, s.sliders[3]), 0.7));
-
-    // Preset applies to the target only
-    w.inspector.selected_entity = Some(s.child_cube);
-    apply_preset_to_target(&mut w, PbrMaterial::matte());
-    assert!(close(w.materials.get(s.child_cube).unwrap().metallic, 0.0));
-    assert!(close(w.materials.get(s.main_cube).unwrap().metallic, 1.0));
-}
-#[allow(non_snake_case)]
-fn Vec2px(x: f32, y: f32) -> (f32, f32) { (x, y) }
 
 #[test]
 fn despawn_removes_new_scene_components() {

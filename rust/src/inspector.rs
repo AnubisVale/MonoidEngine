@@ -496,7 +496,6 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
             }
             world.transforms.revision = world.transforms.revision.wrapping_add(1);
             world.parenting.dirty = true;
-            if e == world.key_light && (3..=5).contains(&id.field_idx) { crate::ui::sync_all_sliders_from_material(world); }
             true
         }
         ComponentKind::Spinner => {
@@ -584,7 +583,6 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 _ => return false,
             }
             world.materials.insert(e, m);
-            crate::ui::sync_all_sliders_from_material(world);
             true
         }
         ComponentKind::DirectionalLight => {
@@ -606,7 +604,6 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 _ => return false,
             }
             world.cameras.insert(e, c);
-            if id.field_idx == 3 { crate::ui::sync_all_sliders_from_material(world); }
             true
         }
         ComponentKind::Skybox => {
@@ -856,7 +853,7 @@ const MAX_VISIBLE_RIGHT: usize = 15;
 const ROW_H: f32 = 36.0;
 const ROW_STEP: f32 = 41.0;
 
-pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_canvas: Entity) -> Entity {
+pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity) -> Entity {
     let canvas_w = 860.0f32;
     let canvas_h = 780.0f32;
     let ppu = 400.0f32;
@@ -864,7 +861,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
     let canvas = world.spawn();
     world.insert_name(canvas, "Inspector");
     world.insert_transform(canvas, Transform {
-        pos: Vec3A::new(2.45, 0.0, 0.6),
+        pos: Vec3A::new(2.65, 0.35, 0.65),
         rot: Quat::from_rotation_y(-0.42),
         scale: Vec3A::ONE,
     });
@@ -882,7 +879,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
         color: [0.025, 0.032, 0.048, 0.90],
         emissive: [0.008, 0.012, 0.022],
         border_color: [0.28, 0.38, 0.54, 0.95],
-        metallic: 0.15, roughness: 0.25, corner_radius: 24.0, border_width: 3.0,
+        metallic: 0.08, roughness: 0.78, corner_radius: 24.0, border_width: 3.0,
     });
     world.set_parent(panel, canvas).unwrap();
 
@@ -898,7 +895,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
         color: [0.016, 0.022, 0.034, 0.92],
         emissive: [0.004, 0.007, 0.012],
         border_color: [0.20, 0.28, 0.40, 0.90],
-        metallic: 0.15, roughness: 0.30, corner_radius: 16.0, border_width: 2.0,
+        metallic: 0.08, roughness: 0.78, corner_radius: 16.0, border_width: 2.0,
     });
     world.set_parent(left_pane, panel).unwrap();
 
@@ -912,7 +909,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
     world.insert_ui_text(lh, UIText {
         text: "HIERARCHY".into(), font_size: 24.0,
         color: [0.90, 0.95, 1.0, 1.0], emissive: [0.55, 0.78, 1.05],
-        metallic: 0.1, roughness: 0.25, align: TextAlign::Left,
+        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
     });
     world.set_parent(lh, left_pane).unwrap();
 
@@ -939,7 +936,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
         color: [0.016, 0.022, 0.034, 0.92],
         emissive: [0.004, 0.007, 0.012],
         border_color: [0.20, 0.28, 0.40, 0.90],
-        metallic: 0.15, roughness: 0.30, corner_radius: 16.0, border_width: 2.0,
+        metallic: 0.08, roughness: 0.78, corner_radius: 16.0, border_width: 2.0,
     });
     world.set_parent(right_pane, panel).unwrap();
 
@@ -952,7 +949,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
     world.insert_ui_text(rh, UIText {
         text: "INSPECTOR".into(), font_size: 24.0,
         color: [0.92, 0.96, 1.0, 1.0], emissive: [0.65, 0.85, 1.10],
-        metallic: 0.1, roughness: 0.25, align: TextAlign::Left,
+        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
     });
     world.set_parent(rh, right_pane).unwrap();
 
@@ -972,7 +969,6 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity, material_can
     world.inspector.right_list = right_list;
     world.inspector.right_title_text = rh;
     world.inspector.selected_entity = Some(main_cube);
-    world.inspector.collapsed.insert(material_canvas);
     world.inspector.collapsed.insert(canvas);
     world.inspector.dirty = true;
 
@@ -991,7 +987,7 @@ fn spawn_small_btn(world: &mut World, parent: Entity, label: &str, pos: Vec2, ac
     let em = [0.16, 0.24, 0.38];
     world.insert_ui_image(b, UIImage {
         color: col, emissive: em, border_color: [0.40, 0.54, 0.76, 0.95],
-        metallic: 0.3, roughness: 0.25, corner_radius: 8.0, border_width: 1.5,
+        metallic: 0.10, roughness: 0.75, corner_radius: 8.0, border_width: 1.5,
     });
     world.insert_ui_button(b, UIButton { action, image_entity: b, base_color: col, base_emissive: em });
     world.set_parent(b, parent).unwrap();
@@ -1005,7 +1001,7 @@ fn spawn_small_btn(world: &mut World, parent: Entity, label: &str, pos: Vec2, ac
     world.insert_ui_text(t, UIText {
         text: label.into(), font_size: 20.0,
         color: [0.95, 0.98, 1.0, 1.0], emissive: [0.60, 0.75, 0.95],
-        metallic: 0.1, roughness: 0.25, align: TextAlign::Center,
+        metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
     });
     world.set_parent(t, b).unwrap();
 }
@@ -1065,7 +1061,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
             let em = [0.14, 0.22, 0.34];
             world.insert_ui_image(tb, UIImage {
                 color: col, emissive: em, border_color: [0.35, 0.48, 0.68, 0.9],
-                metallic: 0.25, roughness: 0.3, corner_radius: 7.0, border_width: 1.5,
+                metallic: 0.25, roughness: 0.78, corner_radius: 7.0, border_width: 1.5,
             });
             world.insert_ui_button(tb, UIButton {
                 action: UIButtonAction::InspectorToggleCollapse(e),
@@ -1082,7 +1078,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
             world.insert_ui_text(tt, UIText {
                 text: if is_col { ">".into() } else { "v".into() },
                 font_size: 19.0, color: [0.95, 0.98, 1.0, 1.0], emissive: [0.55, 0.85, 1.1],
-                metallic: 0.1, roughness: 0.25, align: TextAlign::Center,
+                metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
             });
             world.set_parent(tt, tb).unwrap();
             text_x += 38.0;
@@ -1106,7 +1102,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
         };
         world.insert_ui_image(sb, UIImage {
             color: col, emissive: em, border_color: bcol,
-            metallic: 0.2, roughness: 0.28, corner_radius: 8.0, border_width: if is_sel { 2.0 } else { 1.0 },
+            metallic: 0.2, roughness: 0.78, corner_radius: 8.0, border_width: if is_sel { 2.0 } else { 1.0 },
         });
         world.insert_ui_button(sb, UIButton {
             action: UIButtonAction::InspectorSelect(e),
@@ -1126,7 +1122,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
             text: label, font_size: 18.0,
             color: [0.92, 0.96, 1.0, 1.0],
             emissive: if is_sel { [0.70, 0.95, 1.20] } else { [0.35, 0.45, 0.62] },
-            metallic: 0.1, roughness: 0.28, align: TextAlign::Left,
+            metallic: 0.1, roughness: 0.78, align: TextAlign::Left,
         });
         world.set_parent(st, sb).unwrap();
     }
@@ -1173,7 +1169,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
                     let em = [0.10, 0.22, 0.36];
                     world.insert_ui_image(hb, UIImage {
                         color: col, emissive: em, border_color: [0.32, 0.48, 0.72, 0.95],
-                        metallic: 0.25, roughness: 0.25, corner_radius: 8.0, border_width: 1.5,
+                        metallic: 0.25, roughness: 0.78, corner_radius: 8.0, border_width: 1.5,
                     });
                     world.insert_ui_button(hb, UIButton {
                         action: UIButtonAction::InspectorToggleComponent(sel, *kind as u8),
@@ -1192,7 +1188,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
                     world.insert_ui_text(ht, UIText {
                         text: format!("[{prefix}] {}", kind.name()),
                         font_size: 19.0, color: [0.92, 0.96, 1.0, 1.0], emissive: [0.55, 0.80, 1.05],
-                        metallic: 0.1, roughness: 0.25, align: TextAlign::Left,
+                        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
                     });
                     world.set_parent(ht, hb).unwrap();
                 }
@@ -1215,7 +1211,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
                     world.insert_ui_text(lbl, UIText {
                         text: f.name.into(), font_size: 18.0,
                         color: [0.80, 0.86, 0.95, 1.0], emissive: [0.32, 0.42, 0.58],
-                        metallic: 0.1, roughness: 0.3, align: TextAlign::Left,
+                        metallic: 0.1, roughness: 0.78, align: TextAlign::Left,
                     });
                     world.set_parent(lbl, row).unwrap();
 
@@ -1237,7 +1233,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
                     };
                     world.insert_ui_image(pill, UIImage {
                         color: col, emissive: em, border_color: bcol,
-                        metallic: 0.2, roughness: 0.25, corner_radius: 8.0, border_width: 1.5,
+                        metallic: 0.2, roughness: 0.78, corner_radius: 8.0, border_width: 1.5,
                     });
                     if f.editable {
                         world.insert_ui_button(pill, UIButton {
@@ -1257,7 +1253,7 @@ pub fn rebuild_inspector_ui(world: &mut World) {
                         text: f.value.format(), font_size: 18.0,
                         color: [0.95, 0.98, 1.0, 1.0],
                         emissive: if f.editable { [0.45, 0.85, 1.15] } else { [0.35, 0.38, 0.44] },
-                        metallic: 0.1, roughness: 0.25, align: TextAlign::Right,
+                        metallic: 0.05, roughness: 0.78, align: TextAlign::Right,
                     });
                     world.set_parent(vt, pill).unwrap();
                     world.inspector.live_field_texts.push((f.id, vt));

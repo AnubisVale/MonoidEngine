@@ -594,7 +594,7 @@ fn fs_ui(i: UiOut, @builtin(front_facing) ff: bool) -> MrtOut {
         alpha = i.color.a * glyph_a * clip_alpha;
     }
 
-    if (alpha < 0.05) {
+    if (alpha < 0.15) {
         discard;
     }
 
@@ -603,7 +603,8 @@ fn fs_ui(i: UiOut, @builtin(front_facing) ff: bool) -> MrtOut {
     if (!ff) { N = -N; }
 
     let metallic = clamp(i.pbr_params.x, 0.0, 1.0);
-    let rough = clamp(i.pbr_params.y, 0.04, 1.0);
+    // Keep physical UI panels matte/satin (>= 0.72) so Hi-Z SSR never smears mirror reflections over readable controls
+    let rough = clamp(i.pbr_params.y, 0.72, 1.0);
     var ui_mat: MaterialGpu;
     ui_mat.base_color = vec4<f32>(albedo, metallic);
     ui_mat.params = vec4<f32>(rough, 0.0, 0.1, UI_IOR);
