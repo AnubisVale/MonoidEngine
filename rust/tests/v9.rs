@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec3, Vec3A};
+use glam::{Vec2, Vec3};
 use pbrviz::ecs::*;
 use pbrviz::engine::spawn_scene;
 use pbrviz::inspector::*;

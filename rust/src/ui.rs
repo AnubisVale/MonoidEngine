@@ -14,7 +14,7 @@ use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-// ------------------------------------------------------------------ Material params (ECS-driven)
+// ------------------------------------------------------------------ Material Editor params (v10: drive per-entity PbrMaterial, Camera, Key Light)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialParam {
@@ -25,110 +25,119 @@ pub enum MaterialParam {
     LightAzimuth,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct MaterialParams {
-    pub metallic: f32,
-    pub roughness: f32,
-    pub hue: f32,
-    pub base_color: [f32; 3], // linear RGB
-    pub exposure: f32,        // linear multiplier 0.30..3.00 (1.0 = neutral)
-    pub light_azimuth: f32,   // degrees 0..360
-    pub light_elevation: f32,
-    pub light_intensity: f32,
-    pub light_temp: f32,
-    pub clearcoat: f32,
-    pub clearcoat_roughness: f32,
-    pub ior: f32,
-    pub ibl_intensity: f32,
-}
+pub use crate::scene::{hsv_to_linear_rgb, srgb_to_linear};
+use crate::scene::{az_el_to_dir, dir_to_az_el, rotation_facing, Camera, DirectionalLight, PbrMaterial};
 
-#[inline]
-pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-pub fn hsv_to_linear_rgb(h: f32, sat: f32, v: f32) -> [f32; 3] {
-    let h = ((h % 360.0) + 360.0) % 360.0;
-    let c = v * sat;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = v - c;
-    let (r, g, b) = match (h / 60.0) as i32 {
-        0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x),
-        3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x),
-    };
-    [r + m, g + m, b + m].map(srgb_to_linear)
-}
-
-impl Default for MaterialParams {
-    fn default() -> Self {
-        MaterialParams {
-            metallic: 1.0,
-            roughness: 0.22,
-            hue: 45.0,
-            base_color: hsv_to_linear_rgb(45.0, 0.75, 0.95),
-            exposure: 1.0,
-            light_azimuth: 35.0,
-            light_elevation: 40.0,
-            light_intensity: 3.0,
-            light_temp: 5600.0,
-            clearcoat: 0.0,
-            clearcoat_roughness: 0.1,
-            ior: 1.5,
-            ibl_intensity: 1.0,
-        }
+pub fn format_param_value(p: MaterialParam, v: f32) -> String {
+    match p {
+        MaterialParam::Metallic | MaterialParam::Roughness | MaterialParam::Exposure => format!("{v:.2}"),
+        MaterialParam::BaseHue | MaterialParam::LightAzimuth => format!("{:.0}", v),
     }
 }
 
-impl MaterialParams {
-    pub fn get(&self, p: MaterialParam) -> f32 {
-        match p {
-            MaterialParam::Metallic => self.metallic,
-            MaterialParam::Roughness => self.roughness,
-            MaterialParam::BaseHue => self.hue,
-            MaterialParam::Exposure => self.exposure,
-            MaterialParam::LightAzimuth => self.light_azimuth,
-        }
+/// Entity whose PbrMaterial the Material Editor edits: the Inspector selection if it has a
+/// PbrMaterial, otherwise the Main Cube.
+pub fn material_editor_target(world: &World) -> Option<Entity> {
+    if let Some(sel) = world.inspector.selected_entity {
+        if world.entities.is_alive(sel) && world.materials.dense_of(sel).is_some() { return Some(sel); }
     }
-    pub fn set(&mut self, p: MaterialParam, v: f32) {
-        match p {
-            MaterialParam::Metallic => self.metallic = v.clamp(0.0, 1.0),
-            MaterialParam::Roughness => self.roughness = v.clamp(0.04, 1.0),
-            MaterialParam::BaseHue => {
-                self.hue = v.clamp(0.0, 360.0);
-                self.base_color = hsv_to_linear_rgb(self.hue, 0.75, 0.95);
+    if world.entities.is_alive(world.main_cube) && world.materials.dense_of(world.main_cube).is_some() {
+        return Some(world.main_cube);
+    }
+    world.materials.dense_entities.first().map(|&i| Entity { index: i, generation: world.entities.generations[i as usize] })
+}
+
+/// The active camera: the Player's Camera, else the first Camera component.
+pub fn active_camera_entity(world: &World) -> Option<Entity> {
+    if world.cameras.dense_of(world.player).is_some() { return Some(world.player); }
+    world.cameras.dense_entities.first().map(|&i| Entity { index: i, generation: world.entities.generations[i as usize] })
+}
+
+fn key_light_dir(world: &World) -> Option<Vec3> {
+    let e = world.key_light;
+    if world.lights.dense_of(e).is_none() { return None; }
+    let td = world.transforms.dense_of(e)?;
+    Some((world.transforms.rot[td] * Vec3::Z).normalize_or_zero())
+}
+
+/// Read a Material Editor slider value from the ECS components it drives.
+pub fn get_editor_param(world: &World, p: MaterialParam) -> f32 {
+    let mat = material_editor_target(world).and_then(|e| world.materials.get(e)).unwrap_or_default();
+    match p {
+        MaterialParam::Metallic => mat.metallic,
+        MaterialParam::Roughness => mat.roughness,
+        MaterialParam::BaseHue => mat.hue,
+        MaterialParam::Exposure => active_camera_entity(world).and_then(|e| world.cameras.get(e)).map(|c| c.exposure).unwrap_or(1.0),
+        MaterialParam::LightAzimuth => key_light_dir(world).map(|d| dir_to_az_el(d).0).unwrap_or(35.0),
+    }
+}
+
+/// Write a Material Editor slider value into the ECS components it drives.
+pub fn set_editor_param(world: &mut World, p: MaterialParam, v: f32) {
+    if !v.is_finite() { return; }
+    match p {
+        MaterialParam::Metallic | MaterialParam::Roughness | MaterialParam::BaseHue => {
+            let Some(e) = material_editor_target(world) else { return };
+            let Some(mut m) = world.materials.get(e) else { return };
+            match p {
+                MaterialParam::Metallic => m.metallic = v.clamp(0.0, 1.0),
+                MaterialParam::Roughness => m.roughness = v.clamp(0.04, 1.0),
+                _ => m.set_hue(v.clamp(0.0, 360.0)),
             }
-            MaterialParam::Exposure => self.exposure = v.clamp(0.30, 3.00),
-            MaterialParam::LightAzimuth => self.light_azimuth = v.clamp(0.0, 360.0),
+            world.materials.insert(e, m);
         }
-    }
-    pub fn apply_chrome(&mut self) {
-        self.metallic = 1.0;
-        self.roughness = 0.06;
-        self.hue = 210.0;
-        self.base_color = [0.92, 0.94, 0.97].map(srgb_to_linear);
-    }
-    pub fn apply_gold(&mut self) {
-        self.metallic = 1.0;
-        self.roughness = 0.18;
-        self.hue = 45.0;
-        self.base_color = [1.0, 0.766, 0.336].map(srgb_to_linear);
-    }
-    pub fn apply_matte(&mut self) {
-        self.metallic = 0.0;
-        self.roughness = 0.78;
-        self.hue = 195.0;
-        self.base_color = hsv_to_linear_rgb(195.0, 0.65, 0.85);
-    }
-    pub fn reset(&mut self) {
-        *self = MaterialParams::default();
-    }
-    pub fn format_value(p: MaterialParam, v: f32) -> String {
-        match p {
-            MaterialParam::Metallic | MaterialParam::Roughness | MaterialParam::Exposure => format!("{v:.2}"),
-            MaterialParam::BaseHue | MaterialParam::LightAzimuth => format!("{:.0}", v),
+        MaterialParam::Exposure => {
+            if let Some(c) = active_camera_entity(world) {
+                if let Some(d) = world.cameras.dense_of(c) { world.cameras.exposure[d] = v.clamp(0.0, 16.0); }
+            }
+        }
+        MaterialParam::LightAzimuth => {
+            let e = world.key_light;
+            if world.lights.dense_of(e).is_none() { return; }
+            let el = key_light_dir(world).map(|d| dir_to_az_el(d).1).unwrap_or(40.0);
+            let rot = rotation_facing(az_el_to_dir(v.rem_euclid(360.0), el));
+            if let Some(td) = world.transforms.dense_of(e) {
+                world.transforms.rot[td] = rot;
+                world.parenting.dirty = true;
+            }
         }
     }
 }
+
+/// Apply a preset PbrMaterial to the Material Editor target (keeps that entity's emissive).
+pub fn apply_preset_to_target(world: &mut World, preset: PbrMaterial) {
+    if let Some(e) = material_editor_target(world) {
+        let emissive = world.materials.get(e).map(|m| m.emissive).unwrap_or([0.0; 3]);
+        world.materials.insert(e, PbrMaterial { emissive, ..preset });
+    }
+}
+
+/// Reset: target PbrMaterial, Camera exposure and the Key Light back to their defaults.
+pub fn reset_editor(world: &mut World) {
+    apply_preset_to_target(world, PbrMaterial::default());
+    if let Some(c) = active_camera_entity(world) {
+        if let Some(d) = world.cameras.dense_of(c) { world.cameras.exposure[d] = Camera::default().exposure; }
+    }
+    let k = world.key_light;
+    if world.lights.dense_of(k).is_some() {
+        world.lights.insert(k, default_key_light());
+        if let Some(td) = world.transforms.dense_of(k) { world.transforms.rot[td] = default_key_light_rotation(); world.parenting.dirty = true; }
+    }
+}
+
+pub const KEY_LIGHT_AZIMUTH_DEG: f32 = 35.0;
+pub const KEY_LIGHT_ELEVATION_DEG: f32 = 40.0;
+pub const KEY_LIGHT_KELVIN: f32 = 5600.0;
+
+pub fn kelvin_to_rgb(k: f32) -> [f32; 3] {
+    let t = (k / 100.0).clamp(10.0, 400.0);
+    let r = if t <= 66.0 { 255.0 } else { 329.698727446 * (t - 60.0).powf(-0.1332047592) };
+    let g = if t <= 66.0 { 99.4708025861 * t.ln() - 161.1195681661 } else { 288.1221695283 * (t - 60.0).powf(-0.0755148492) };
+    let b = if t >= 66.0 { 255.0 } else if t <= 19.0 { 0.0 } else { 138.5177312231 * (t - 10.0).ln() - 305.0447927307 };
+    [r, g, b].map(|c| srgb_to_linear(c.clamp(0.0, 255.0) / 255.0))
+}
+pub fn default_key_light() -> DirectionalLight { DirectionalLight { color: kelvin_to_rgb(KEY_LIGHT_KELVIN), intensity: 3.0 } }
+pub fn default_key_light_rotation() -> glam::Quat { rotation_facing(az_el_to_dir(KEY_LIGHT_AZIMUTH_DEG, KEY_LIGHT_ELEVATION_DEG)) }
 
 // ------------------------------------------------------------------ GPU instance & hit target
 
@@ -848,7 +857,7 @@ pub fn sync_slider_visuals(world: &mut World, sd: usize) {
         world.rects.anchor_max[kd].x = t;
     }
     if let Some(td) = world.ui_texts.dense_of(text_e) {
-        world.ui_texts.text[td] = MaterialParams::format_value(param, val);
+        world.ui_texts.text[td] = format_param_value(param, val);
     }
 }
 
@@ -857,7 +866,7 @@ pub fn sync_all_sliders_from_material(world: &mut World) {
     let n = world.ui_sliders.len();
     for sd in 0..n {
         let param = world.ui_sliders.target_param[sd];
-        let v = world.material.get(param);
+        let v = get_editor_param(world, param);
         let lo = world.ui_sliders.min[sd];
         let hi = world.ui_sliders.max[sd];
         world.ui_sliders.value[sd] = v.clamp(lo, hi);
@@ -887,7 +896,7 @@ fn update_slider_from_ray(world: &mut World, slider_e: Entity, ray: Ray) {
         let val = min + t * (max - min);
         world.ui_sliders.value[sd] = val;
         let param = world.ui_sliders.target_param[sd];
-        world.material.set(param, val);
+        set_editor_param(world, param, val);
         sync_slider_visuals(world, sd);
     }
 }
@@ -915,10 +924,10 @@ fn apply_button_visual(world: &mut World, bd: usize, pressed: bool) {
 
 fn execute_button_action(world: &mut World, action: UIButtonAction) {
     match action {
-        UIButtonAction::PresetChrome => { world.material.apply_chrome(); sync_all_sliders_from_material(world); }
-        UIButtonAction::PresetGold => { world.material.apply_gold(); sync_all_sliders_from_material(world); }
-        UIButtonAction::PresetMatte => { world.material.apply_matte(); sync_all_sliders_from_material(world); }
-        UIButtonAction::ResetMaterial => { world.material.reset(); sync_all_sliders_from_material(world); }
+        UIButtonAction::PresetChrome => { apply_preset_to_target(world, PbrMaterial::chrome()); sync_all_sliders_from_material(world); }
+        UIButtonAction::PresetGold => { apply_preset_to_target(world, PbrMaterial::gold()); sync_all_sliders_from_material(world); }
+        UIButtonAction::PresetMatte => { apply_preset_to_target(world, PbrMaterial::matte()); sync_all_sliders_from_material(world); }
+        UIButtonAction::ResetMaterial => { reset_editor(world); sync_all_sliders_from_material(world); }
         UIButtonAction::ToggleMorph => {
             for t in &mut world.buttons.toggled { *t ^= 1; }
         }

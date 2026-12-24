@@ -1,0 +1,354 @@
+//! v10 scene components promoted from hardcoded renderer / shader state:
+//! PbrMaterial (per renderable), DirectionalLight, Skybox (procedural studio environment + IBL),
+//! and Camera. Sparse-set SoA, same pattern as the other stores.
+
+use crate::ecs::{sparse_lookup, sparse_set, Entity, NONE};
+use glam::{Quat, Vec3};
+
+#[inline]
+pub fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+pub fn hsv_to_linear_rgb(h: f32, sat: f32, v: f32) -> [f32; 3] {
+    let h = ((h % 360.0) + 360.0) % 360.0;
+    let c = v * sat;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h / 60.0) as i32 {
+        0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x),
+        3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m].map(srgb_to_linear)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PbrMaterial {
+    pub base_color: [f32; 3], // linear
+    pub hue: f32,             // degrees (drives base_color when edited via slider / inspector)
+    pub metallic: f32,
+    pub roughness: f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub ior: f32,
+    pub emissive: [f32; 3],   // physical HDR emission
+}
+impl Default for PbrMaterial {
+    fn default() -> Self {
+        PbrMaterial {
+            base_color: [1.0, 0.766, 0.336].map(srgb_to_linear), hue: 45.0,
+            metallic: 1.0, roughness: 0.22, clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5,
+            emissive: [0.0; 3],
+        }
+    }
+}
+impl PbrMaterial {
+    pub fn set_hue(&mut self, h: f32) {
+        self.hue = ((h % 360.0) + 360.0) % 360.0;
+        self.base_color = hsv_to_linear_rgb(self.hue, 0.75, 0.95);
+    }
+    pub fn chrome() -> Self {
+        PbrMaterial { base_color: [0.92, 0.94, 0.97].map(srgb_to_linear), hue: 210.0, metallic: 1.0, roughness: 0.06, ..Default::default() }
+    }
+    pub fn gold() -> Self {
+        PbrMaterial { base_color: [1.0, 0.766, 0.336].map(srgb_to_linear), hue: 45.0, metallic: 1.0, roughness: 0.18, ..Default::default() }
+    }
+    pub fn matte() -> Self {
+        PbrMaterial { base_color: hsv_to_linear_rgb(195.0, 0.65, 0.85), hue: 195.0, metallic: 0.0, roughness: 0.78, ..Default::default() }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct PbrMaterialStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub base_color: Vec<[f32; 3]>,
+    pub hue: Vec<f32>,
+    pub metallic: Vec<f32>,
+    pub roughness: Vec<f32>,
+    pub clearcoat: Vec<f32>,
+    pub clearcoat_roughness: Vec<f32>,
+    pub ior: Vec<f32>,
+    pub emissive: Vec<[f32; 3]>,
+}
+impl PbrMaterialStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn get(&self, e: Entity) -> Option<PbrMaterial> {
+        self.dense_of(e).map(|d| PbrMaterial {
+            base_color: self.base_color[d], hue: self.hue[d], metallic: self.metallic[d], roughness: self.roughness[d],
+            clearcoat: self.clearcoat[d], clearcoat_roughness: self.clearcoat_roughness[d], ior: self.ior[d], emissive: self.emissive[d],
+        })
+    }
+    pub fn insert(&mut self, e: Entity, m: PbrMaterial) {
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => {
+                sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+                self.dense_entities.push(e.index);
+                self.base_color.push([0.0; 3]); self.hue.push(0.0); self.metallic.push(0.0); self.roughness.push(0.0);
+                self.clearcoat.push(0.0); self.clearcoat_roughness.push(0.0); self.ior.push(0.0); self.emissive.push([0.0; 3]);
+                self.dense_entities.len() - 1
+            }
+        };
+        self.base_color[d] = m.base_color; self.hue[d] = m.hue; self.metallic[d] = m.metallic; self.roughness[d] = m.roughness;
+        self.clearcoat[d] = m.clearcoat; self.clearcoat_roughness[d] = m.clearcoat_roughness; self.ior[d] = m.ior; self.emissive[d] = m.emissive;
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.base_color.swap_remove(d); self.hue.swap_remove(d); self.metallic.swap_remove(d); self.roughness.swap_remove(d);
+        self.clearcoat.swap_remove(d); self.clearcoat_roughness.swap_remove(d); self.ior.swap_remove(d); self.emissive.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+/// Directional light. The direction TO the light is the entity Transform's local +Z axis in world
+/// space (rotation only), so rotating the light entity in the Inspector rotates the light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionalLight {
+    pub color: [f32; 3], // linear
+    pub intensity: f32,
+}
+impl Default for DirectionalLight {
+    fn default() -> Self { DirectionalLight { color: [1.0; 3], intensity: 1.0 } }
+}
+
+/// Rotation whose local +Z axis points along dir (direction to the light).
+pub fn rotation_facing(dir: Vec3) -> Quat {
+    let d = dir.normalize_or_zero();
+    if d.length_squared() < 0.5 { return Quat::IDENTITY; }
+    Quat::from_rotation_arc(Vec3::Z, d)
+}
+
+/// Azimuth (deg) / elevation (deg) of a direction-to-light vector.
+pub fn dir_to_az_el(d: Vec3) -> (f32, f32) {
+    let d = d.normalize_or_zero();
+    (d.x.atan2(d.z).to_degrees().rem_euclid(360.0), d.y.clamp(-1.0, 1.0).asin().to_degrees())
+}
+pub fn az_el_to_dir(az_deg: f32, el_deg: f32) -> Vec3 {
+    let (az, el) = (az_deg.to_radians(), el_deg.to_radians());
+    Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos())
+}
+
+#[derive(Default, Debug)]
+pub struct DirectionalLightStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub color: Vec<[f32; 3]>,
+    pub intensity: Vec<f32>,
+}
+impl DirectionalLightStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, l: DirectionalLight) {
+        if let Some(d) = self.dense_of(e) { self.color[d] = l.color; self.intensity[d] = l.intensity; return; }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.color.push(l.color);
+        self.intensity.push(l.intensity);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.color.swap_remove(d);
+        self.intensity.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+/// Procedural studio environment used both as the background skybox and as the PBR image-based light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skybox {
+    pub enabled: bool,
+    pub zenith: [f32; 3],
+    pub horizon: [f32; 3],
+    pub ground: [f32; 3],
+    pub nadir: [f32; 3],
+    pub horizon_band: [f32; 3],
+    pub top_softbox: [f32; 3],
+    pub top_intensity: f32,
+    pub key_softbox: [f32; 3],
+    pub key_intensity: f32,
+    pub key_sharpness: f32,
+    pub rim_softbox: [f32; 3],
+    pub rim_intensity: f32,
+    pub strip: [f32; 3],
+    pub strip_intensity: f32,
+    pub floor_bounce: [f32; 3],
+    pub floor_bounce_intensity: f32,
+    pub intensity: f32,      // background sky brightness multiplier
+    pub ibl_intensity: f32,  // environment lighting scale for PBR
+    pub floor_darkening: f32, // 0 = none, 1 = full (background only)
+}
+impl Default for Skybox {
+    fn default() -> Self {
+        Skybox {
+            enabled: true,
+            zenith: [0.18, 0.26, 0.45],
+            horizon: [0.55, 0.60, 0.70],
+            ground: [0.30, 0.27, 0.24],
+            nadir: [0.06, 0.055, 0.05],
+            horizon_band: [0.35, 0.25, 0.15],
+            top_softbox: [1.0, 0.98, 0.95],
+            top_intensity: 5.0,
+            key_softbox: [1.0, 0.86, 0.68],
+            key_intensity: 9.0,
+            key_sharpness: 0.30,
+            rim_softbox: [0.55, 0.72, 1.0],
+            rim_intensity: 7.0,
+            strip: [1.0, 1.0, 1.0],
+            strip_intensity: 6.0,
+            floor_bounce: [0.9, 0.7, 0.5],
+            floor_bounce_intensity: 0.8,
+            intensity: 1.0,
+            ibl_intensity: 1.0,
+            floor_darkening: 1.0,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct SkyboxStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub data: Vec<Skybox>,
+}
+impl SkyboxStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn insert(&mut self, e: Entity, s: Skybox) {
+        if let Some(d) = self.dense_of(e) { self.data[d] = s; return; }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.data.push(s);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.data.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    pub fov_y_deg: f32,
+    pub near: f32,
+    pub far: f32,
+    pub exposure: f32, // linear multiplier applied before ACES (1.0 = neutral)
+}
+impl Default for Camera {
+    fn default() -> Self { Camera { fov_y_deg: 45.0, near: 0.05, far: 200.0, exposure: 1.0 } }
+}
+
+#[derive(Default, Debug)]
+pub struct CameraStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub fov_y_deg: Vec<f32>,
+    pub near: Vec<f32>,
+    pub far: Vec<f32>,
+    pub exposure: Vec<f32>,
+}
+impl CameraStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn get(&self, e: Entity) -> Option<Camera> {
+        self.dense_of(e).map(|d| Camera { fov_y_deg: self.fov_y_deg[d], near: self.near[d], far: self.far[d], exposure: self.exposure[d] })
+    }
+    pub fn insert(&mut self, e: Entity, c: Camera) {
+        if let Some(d) = self.dense_of(e) {
+            self.fov_y_deg[d] = c.fov_y_deg; self.near[d] = c.near; self.far[d] = c.far; self.exposure[d] = c.exposure; return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.fov_y_deg.push(c.fov_y_deg);
+        self.near.push(c.near);
+        self.far.push(c.far);
+        self.exposure.push(c.exposure);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.fov_y_deg.swap_remove(d);
+        self.near.swap_remove(d);
+        self.far.swap_remove(d);
+        self.exposure.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ Snapshot data (engine -> renderer)
+
+pub const MAX_LIGHTS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightSnapshot {
+    pub dir_to_light: [f32; 3],
+    pub intensity: f32,
+    pub color: [f32; 3],
+}
+impl Default for LightSnapshot {
+    fn default() -> Self { LightSnapshot { dir_to_light: [0.0, 1.0, 0.0], intensity: 0.0, color: [1.0; 3] } }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraSnapshot {
+    pub pos: Vec3,
+    pub rot: Quat,
+    pub camera: Camera,
+}
+
+/// Per-instance material written to the GPU instance buffer (linear values).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct MaterialGpu {
+    pub base_color: [f32; 4],       // rgb + metallic
+    pub params: [f32; 4],           // roughness, clearcoat, clearcoat_roughness, ior
+    pub emissive: [f32; 4],
+}
+impl Default for MaterialGpu {
+    fn default() -> Self { Self::from(&PbrMaterial::default()) }
+}
+impl From<&PbrMaterial> for MaterialGpu {
+    fn from(m: &PbrMaterial) -> Self {
+        MaterialGpu {
+            base_color: [m.base_color[0], m.base_color[1], m.base_color[2], m.metallic],
+            params: [m.roughness, m.clearcoat, m.clearcoat_roughness, m.ior],
+            emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
+        }
+    }
+}
+
+/// Hue (degrees) of a linear RGB color, used to display BaseHue after a base-color edit.
+pub fn linear_rgb_to_hue(c: [f32; 3]) -> f32 {
+    let s = c.map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    });
+    let max = s[0].max(s[1]).max(s[2]);
+    let min = s[0].min(s[1]).min(s[2]);
+    let d = max - min;
+    if d < 1e-6 { return 0.0; }
+    let h = if max == s[0] { 60.0 * (((s[1] - s[2]) / d) % 6.0) }
+        else if max == s[1] { 60.0 * ((s[2] - s[0]) / d + 2.0) }
+        else { 60.0 * ((s[0] - s[1]) / d + 4.0) };
+    (h + 360.0) % 360.0
+}

@@ -88,7 +88,7 @@ fn ui_slider_world_space_ray_drag_updates_material_fill_knob_and_text() {
     let ray_down = world_ray_to_canvas_px(&w, s.canvas, Vec2::new(rect[0] + (rect[2] - rect[0]) * 0.25, mid_y));
     ui_pointer_system(&[PointerEvent::Down(ray_down)], &mut w);
     w.tick(0.0, &pool, &sched, &mut ctx);
-    assert!((w.material.metallic - 0.25).abs() < 1e-3, "metallic={}", w.material.metallic);
+    assert!((w.materials.get(s.main_cube).unwrap().metallic - 0.25).abs() < 1e-3, "metallic={}", w.materials.get(s.main_cube).unwrap().metallic);
 
     let sd = w.ui_sliders.dense_of(met_e).unwrap();
     let fill_e = w.ui_sliders.fill_entity[sd];
@@ -102,7 +102,7 @@ fn ui_slider_world_space_ray_drag_updates_material_fill_knob_and_text() {
     let ray_drag = world_ray_to_canvas_px(&w, s.canvas, Vec2::new(rect[0] + (rect[2] - rect[0]) * 0.80, mid_y));
     ui_pointer_system(&[PointerEvent::Drag(ray_drag), PointerEvent::Up], &mut w);
     w.tick(0.0, &pool, &sched, &mut ctx);
-    assert!((w.material.metallic - 0.80).abs() < 1e-3, "metallic={}", w.material.metallic);
+    assert!((w.materials.get(s.main_cube).unwrap().metallic - 0.80).abs() < 1e-3, "metallic={}", w.materials.get(s.main_cube).unwrap().metallic);
     assert_eq!(w.ui_texts.text[w.ui_texts.dense_of(txt_e).unwrap()], "0.80");
     assert!(w.ui_pointer.active_slider.is_none());
 }
@@ -128,21 +128,21 @@ fn ui_button_world_space_ray_click_applies_presets_and_syncs_sliders() {
 
     // CHROME
     click_btn(&mut w, s.buttons[0]);
-    assert!((w.material.metallic - 1.0).abs() < 1e-5 && (w.material.roughness - 0.06).abs() < 1e-5);
+    assert!((w.materials.get(s.main_cube).unwrap().metallic - 1.0).abs() < 1e-5 && (w.materials.get(s.main_cube).unwrap().roughness - 0.06).abs() < 1e-5);
     assert!((w.ui_sliders.value[w.ui_sliders.dense_of(s.sliders[1]).unwrap()] - 0.06).abs() < 1e-5);
 
     // MATTE
     click_btn(&mut w, s.buttons[2]);
-    assert!((w.material.metallic - 0.0).abs() < 1e-5 && (w.material.roughness - 0.78).abs() < 1e-5);
+    assert!((w.materials.get(s.main_cube).unwrap().metallic - 0.0).abs() < 1e-5 && (w.materials.get(s.main_cube).unwrap().roughness - 0.78).abs() < 1e-5);
     assert!((w.ui_sliders.value[w.ui_sliders.dense_of(s.sliders[0]).unwrap()] - 0.0).abs() < 1e-5);
 
     // GOLD
     click_btn(&mut w, s.buttons[1]);
-    assert!((w.material.metallic - 1.0).abs() < 1e-5 && (w.material.roughness - 0.18).abs() < 1e-5);
+    assert!((w.materials.get(s.main_cube).unwrap().metallic - 1.0).abs() < 1e-5 && (w.materials.get(s.main_cube).unwrap().roughness - 0.18).abs() < 1e-5);
 
     // RESET
     click_btn(&mut w, s.buttons[3]);
-    assert!((w.material.roughness - 0.22).abs() < 1e-5 && (w.material.exposure - 1.0).abs() < 1e-5);
+    assert!((w.materials.get(s.main_cube).unwrap().roughness - 0.22).abs() < 1e-5 && (w.cameras.get(s.player).unwrap().exposure - 1.0).abs() < 1e-5);
 }
 
 #[test]

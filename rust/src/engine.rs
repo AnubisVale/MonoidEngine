@@ -2,14 +2,14 @@
 //! RenderSnapshots to the renderer through a lock-free triple buffer.
 use crate::ecs::{Entity, World};
 use crate::input_state::InputBridge;
-use glam::Quat;
-
 use crate::triple_buffer::{Consumer, Producer, TripleBuffer};
-use crate::ecs::{NONE};
+use crate::ecs::NONE;
+use crate::scene::{Camera, CameraSnapshot, DirectionalLight, LightSnapshot, MaterialGpu, PbrMaterial, Skybox, MAX_LIGHTS};
+use glam::Quat;
 use crate::scheduler::{BatchPool, Scheduler, TickContext};
 use crate::tap_queue::{tap_queue, Ray, TapConsumer, TapProducer};
 use crate::inspector::{apply_field_edit, field_edit_queue, spawn_inspector_canvas, FieldEdit, FieldEditConsumer, FieldEditProducer, KeyboardEditRequest, KeyboardRequestMailbox};
-use crate::ui::{collect_ui_instances, pointer_queue, srgb_to_linear, sync_all_sliders_from_material, Canvas, MaterialParam, MaterialParams, PointerConsumer, PointerEvent, PointerProducer, RectTransform, TextAlign, UIButton, UIButtonAction, UIImage, UISlider, UIText, UiHitTarget, UiInstance};
+use crate::ui::{collect_ui_instances, pointer_queue, srgb_to_linear, sync_all_sliders_from_material, Canvas, MaterialParam, PointerConsumer, PointerEvent, PointerProducer, RectTransform, TextAlign, UIButton, UIButtonAction, UIImage, UISlider, UIText, UiHitTarget, UiInstance};
 #[cfg(test)]
 use glam::Mat4;
 use glam::{Vec2, Vec3, Vec3A};
@@ -28,6 +28,11 @@ pub struct InstanceData {
     pub model: [[f32; 4]; 4],
     pub morph: f32,
     pub pad: [f32; 3],
+    /// v10: this entity's own PbrMaterial.
+    pub material: MaterialGpu,
+}
+impl Default for InstanceData {
+    fn default() -> Self { InstanceData { model: glam::Mat4::IDENTITY.to_cols_array_2d(), morph: 0.0, pad: [0.0; 3], material: MaterialGpu::default() } }
 }
 
 #[derive(Clone, Debug)]
@@ -37,9 +42,10 @@ pub struct RenderSnapshot {
     pub tick_count: u64,
     pub entity_count: u32,
     pub engine_tid: u64,
-    pub camera_pos: Vec3,
-    pub camera_rot: Quat,
-    pub material: MaterialParams,
+    pub camera: CameraSnapshot,
+    pub skybox: Skybox,
+    pub lights: [LightSnapshot; MAX_LIGHTS],
+    pub light_count: u32,
     pub ui_instances: Vec<UiInstance>,
     pub ui_hit_targets: Vec<UiHitTarget>,
 }
@@ -47,8 +53,8 @@ impl Default for RenderSnapshot {
     fn default() -> Self {
         RenderSnapshot {
             instances: Vec::with_capacity(64), tick_hz: 0.0, tick_count: 0, entity_count: 0, engine_tid: 0,
-            camera_pos: PLAYER_START, camera_rot: Quat::IDENTITY,
-            material: MaterialParams::default(), ui_instances: Vec::with_capacity(256), ui_hit_targets: Vec::with_capacity(16),
+            camera: CameraSnapshot { pos: PLAYER_START, rot: Quat::IDENTITY, camera: Camera::default() },
+            skybox: Skybox::default(), lights: [LightSnapshot::default(); MAX_LIGHTS], light_count: 0, ui_instances: Vec::with_capacity(256), ui_hit_targets: Vec::with_capacity(16),
         }
     }
 }
@@ -127,6 +133,10 @@ pub struct SceneEntities {
     pub player: Entity,
     pub canvas: Entity,
     pub inspector_canvas: Entity,
+    pub skybox: Entity,
+    pub key_light: Entity,
+    pub fill_light: Entity,
+    pub rim_light: Entity,
     pub sliders: [Entity; 5],
     pub buttons: [Entity; 4],
 }
@@ -143,6 +153,8 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     // The cube is a 3D button: starts as beveled cube (toggled = 0, morph = 0).
     world.insert_button(cube, Button::default());
     world.insert_renderable(cube, 0);
+    world.materials.insert(cube, PbrMaterial::default());
+    world.main_cube = cube;
     // Second cube: child of the main cube, offset in the parent's local space, spinning on its own axis.
     let child = world.spawn();
     world.insert_name(child, "Child Cube");
@@ -151,6 +163,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     // Its own Button: tapping it morphs only this cube. Hit sphere scaled to the small cube.
     world.insert_button(child, Button { hit_radius: 1.0, ..Default::default() });
     world.insert_renderable(child, 0);
+    world.materials.insert(child, PbrMaterial::default());
     world.set_parent(child, cube).expect("child cube parents to main cube");
     // Player camera entity: at (0, 0, 4.2) looking down -Z so both cubes are in frame. Free-fly, no gravity.
     let player = world.spawn();
@@ -158,10 +171,30 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_transform(player, Transform { pos: PLAYER_START.into(), ..Default::default() });
     world.insert_user_input(player);
     world.insert_controller(player, CharacterController::default());
+    world.cameras.insert(player, Camera::default());
     world.player = player;
+    // Skybox: the procedural studio environment (background + PBR image-based lighting).
+    let skybox = world.spawn();
+    world.insert_name(skybox, "Skybox");
+    world.insert_transform(skybox, Transform::default());
+    world.skyboxes.insert(skybox, Skybox::default());
+    world.skybox = skybox;
+    // Directional lights. Direction TO the light = the entity's local +Z axis (rotate it in the Inspector).
+    let spawn_light = |world: &mut World, name: &str, dir: Vec3, color: [f32; 3], intensity: f32| {
+        let e = world.spawn();
+        world.insert_name(e, name);
+        world.insert_transform(e, Transform { rot: crate::scene::rotation_facing(dir), ..Default::default() });
+        world.lights.insert(e, DirectionalLight { color, intensity });
+        e
+    };
+    let key_light = spawn_light(world, "Key Light", crate::scene::az_el_to_dir(crate::ui::KEY_LIGHT_AZIMUTH_DEG, crate::ui::KEY_LIGHT_ELEVATION_DEG), crate::ui::kelvin_to_rgb(crate::ui::KEY_LIGHT_KELVIN), 3.0);
+    world.key_light = key_light;
+    // Fill and rim reproduce v9's derived studio lights (rim evaluated for a camera looking down -Z).
+    let fill_light = spawn_light(world, "Fill Light", Vec3::new(-0.5217025, 0.4155714, -0.7450684), [0.55, 0.65, 0.85], 0.35);
+    let rim_light = spawn_light(world, "Rim Light", Vec3::new(-0.4277464, -0.0416542, -0.9029385), [0.8, 0.85, 1.0], 0.6);
     let (canvas, sliders, buttons) = spawn_material_editor_canvas(world);
     let inspector_canvas = spawn_inspector_canvas(world, cube, canvas);
-    SceneEntities { main_cube: cube, child_cube: child, player, canvas, inspector_canvas, sliders, buttons }
+    SceneEntities { main_cube: cube, child_cube: child, player, canvas, inspector_canvas, sliders, buttons, skybox, key_light, fill_light, rim_light }
 }
 
 /// Build the floating in-world PBR + emission Material Editor Canvas beside the cubes.
@@ -259,7 +292,7 @@ pub fn spawn_material_editor_canvas(world: &mut World) -> (Entity, [Entity; 5], 
             anchored_pos: Vec2::new(0.0, 0.0), size_delta: Vec2::new(0.0, 30.0), z_layer: 1.0, clips_children: false,
         });
         world.insert_ui_text(val_e, UIText {
-            text: MaterialParams::format_value(param, world.material.get(param)),
+            text: crate::ui::format_param_value(param, crate::ui::get_editor_param(world, param)),
             font_size: 23.0,
             color: [0.95, 0.98, 1.0, 1.0],
             emissive: [glow[0] * 0.75, glow[1] * 0.75, glow[2] * 0.75],
@@ -314,7 +347,7 @@ pub fn spawn_material_editor_canvas(world: &mut World) -> (Entity, [Entity; 5], 
         world.set_parent(knob, track).unwrap();
 
         world.insert_ui_slider(track, UISlider {
-            min: min_v, max: max_v, value: world.material.get(param), target_param: param,
+            min: min_v, max: max_v, value: crate::ui::get_editor_param(world, param), target_param: param,
             fill_entity: fill, knob_entity: knob, value_text_entity: val_e,
         });
         sliders[idx] = track;
@@ -449,6 +482,8 @@ fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx
             window_ticks = 0;
             window_start = Instant::now();
         }
+        // Keep the Material Editor sliders in sync with Inspector edits / selection changes.
+        sync_all_sliders_from_material(&mut world);
         publish(&mut producer, &world, hz, tick_count, tid);
 
         let now = Instant::now();
@@ -466,6 +501,12 @@ fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx
 
 fn publish(producer: &mut Producer<RenderSnapshot>, world: &World, hz: f32, ticks: u64, tid: u64) {
     let slot = producer.write_slot();
+    fill_snapshot(slot, world, hz, ticks, tid);
+    producer.publish();
+}
+
+/// Copy the ECS world (instances + per-entity PbrMaterial, Camera, Skybox, DirectionalLights, UI) into a snapshot.
+pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u64, tid: u64) {
     slot.instances.clear(); // keeps capacity: no allocation on the hot path
     let ts = &world.transforms;
     // Only entities with a Renderable component are drawn (never the player camera entity).
@@ -474,23 +515,40 @@ fn publish(producer: &mut Producer<RenderSnapshot>, world: &World, hz: f32, tick
         let td = rs.transform_dense[i];
         if td == NONE || td as usize >= ts.len() { continue; }
         let td = td as usize;
+        let e = Entity { index: rs.dense_entities[i], generation: world.entities.generations[rs.dense_entities[i] as usize] };
+        let material = world.materials.get(e).map(|m| MaterialGpu::from(&m)).unwrap_or_default();
         slot.instances.push(InstanceData {
             model: ts.world_mat[td].to_cols_array_2d(),
             morph: world.buttons.morph_for_transform_entity(ts.dense_entities[td]),
             pad: [0.0; 3],
+            material,
         });
     }
     if let Some(t) = ts.get(world.player) {
-        slot.camera_pos = t.pos.into();
-        slot.camera_rot = t.rot;
+        slot.camera.pos = t.pos.into();
+        slot.camera.rot = t.rot;
     }
-    slot.material = world.material;
+    slot.camera.camera = crate::ui::active_camera_entity(world).and_then(|c| world.cameras.get(c)).unwrap_or_default();
+    // Skybox: the "Skybox" entity if alive, else the first Skybox component, else defaults.
+    slot.skybox = world.skyboxes.dense_of(world.skybox).map(|d| world.skyboxes.data[d])
+        .or_else(|| world.skyboxes.data.first().copied()).unwrap_or_default();
+    // Directional lights in dense order (direction = the light's local +Z axis).
+    let mut n = 0usize;
+    for d in 0..world.lights.len() {
+        if n >= MAX_LIGHTS { break; }
+        let idx = world.lights.dense_entities[d];
+        let Some(td) = ts.dense_of(Entity { index: idx, generation: 0 }) else { continue };
+        let dir = (ts.rot[td] * Vec3::Z).normalize_or_zero();
+        if dir.length_squared() < 0.5 { continue; }
+        slot.lights[n] = LightSnapshot { dir_to_light: dir.to_array(), intensity: world.lights.intensity[d], color: world.lights.color[d] };
+        n += 1;
+    }
+    slot.light_count = n as u32;
     collect_ui_instances(world, &mut slot.ui_instances, &mut slot.ui_hit_targets);
     slot.tick_hz = hz;
     slot.tick_count = ticks;
     slot.entity_count = world.entities.alive_count;
     slot.engine_tid = tid;
-    producer.publish();
 }
 
 #[cfg(test)]

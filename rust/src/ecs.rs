@@ -8,7 +8,7 @@ use crate::input_state::InputFrame;
 use crate::scheduler::{BatchPool, BATCH_SIZE};
 use crate::mesh;
 use crate::inspector::{InspectorState, NameStore};
-use crate::ui::{Canvas, CanvasStore, MaterialParams, RectTransform, RectTransformStore, UIButton, UIButtonStore, UIImage, UIImageStore, UISlider, UISliderStore, UIText, UITextStore, UiPointerState};
+use crate::ui::{Canvas, CanvasStore, RectTransform, RectTransformStore, UIButton, UIButtonStore, UIImage, UIImageStore, UISlider, UISliderStore, UIText, UITextStore, UiPointerState};
 
 pub const NONE: u32 = u32::MAX;
 /// Below this many elements systems run sequentially (no thread-spawn overhead).
@@ -337,7 +337,14 @@ pub struct World {
     pub ui_texts: UITextStore,
     pub ui_sliders: UISliderStore,
     pub ui_buttons: UIButtonStore,
-    pub material: MaterialParams,
+    // v10 explicit scene components (sparse-set SoA)
+    pub materials: crate::scene::PbrMaterialStore,
+    pub lights: crate::scene::DirectionalLightStore,
+    pub skyboxes: crate::scene::SkyboxStore,
+    pub cameras: crate::scene::CameraStore,
+    pub main_cube: Entity,
+    pub key_light: Entity,
+    pub skybox: Entity,
     pub ui_pointer: UiPointerState,
     pub names: NameStore,
     pub inspector: InspectorState,
@@ -363,6 +370,10 @@ impl World {
         self.ui_sliders.remove(e);
         self.ui_buttons.remove(e);
         self.names.remove(e);
+        self.materials.remove(e);
+        self.lights.remove(e);
+        self.skyboxes.remove(e);
+        self.cameras.remove(e);
         if had_t { self.spinners.relink(&self.transforms); self.buttons.relink(&self.transforms); self.renderables.relink(&self.transforms); }
         if had_t || had_i { self.controllers.relink(&self.transforms, &self.inputs); }
         true
@@ -645,7 +656,9 @@ impl Default for World {
             canvases: CanvasStore::default(), rects: RectTransformStore::default(),
             ui_images: UIImageStore::default(), ui_texts: UITextStore::default(),
             ui_sliders: UISliderStore::default(), ui_buttons: UIButtonStore::default(),
-            material: MaterialParams::default(), ui_pointer: UiPointerState::default(),
+            materials: Default::default(), lights: Default::default(), skyboxes: Default::default(), cameras: Default::default(),
+            main_cube: Entity::INVALID, key_light: Entity::INVALID, skybox: Entity::INVALID,
+            ui_pointer: UiPointerState::default(),
             names: NameStore::default(), inspector: InspectorState::default(),
             player: Entity::INVALID,
         }

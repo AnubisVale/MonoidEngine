@@ -1,5 +1,5 @@
 use crate::engine::EngineHandle;
-use crate::renderer::{PbrState, Renderer};
+use crate::renderer::Renderer;
 use crate::ui::{hit_test_targets, PointerEvent};
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
@@ -9,7 +9,6 @@ use std::sync::{Mutex, Once};
 
 pub struct App {
     renderer: Renderer,
-    state: PbrState,
     engine: EngineHandle,
 }
 
@@ -37,7 +36,6 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeCreate(_e: JNIEnv
     });
     let a = Box::new(Mutex::new(App {
         renderer: Renderer::new(),
-        state: PbrState::default(),
         engine: EngineHandle::start(),
     }));
     Box::into_raw(a) as jlong
@@ -89,9 +87,9 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeSurfaceDestroyed(
 pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeRender(_e: JNIEnv, _c: JClass, h: jlong) {
     with(h, (), |m| {
         let a = &mut *m.lock().unwrap_or_else(|p| p.into_inner());
-        let App { renderer, state, engine } = a;
+        let App { renderer, engine, .. } = a;
         engine.consumer.update();
-        renderer.render(state, engine.consumer.read());
+        renderer.render(engine.consumer.read());
     })
 }
 
@@ -124,7 +122,7 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeGetBackendInfo<'l
         format!(
             "{}\nECS: {:.0} Hz · {} entities · tid {}\nCam: ({:.1}, {:.1}, {:.1})",
             a.renderer.info(), snap.tick_hz, snap.entity_count, snap.engine_tid,
-            snap.camera_pos.x, snap.camera_pos.y, snap.camera_pos.z
+            snap.camera.pos.x, snap.camera.pos.y, snap.camera.pos.z
         )
     });
     e.new_string(txt).unwrap_or_default()

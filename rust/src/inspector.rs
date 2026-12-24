@@ -89,6 +89,10 @@ pub enum ComponentKind {
     Canvas = 6,
     RectTransform = 7,
     UserInput = 8,
+    PbrMaterial = 9,
+    DirectionalLight = 10,
+    Skybox = 11,
+    Camera = 12,
 }
 
 impl ComponentKind {
@@ -103,6 +107,10 @@ impl ComponentKind {
             6 => Some(Self::Canvas),
             7 => Some(Self::RectTransform),
             8 => Some(Self::UserInput),
+            9 => Some(Self::PbrMaterial),
+            10 => Some(Self::DirectionalLight),
+            11 => Some(Self::Skybox),
+            12 => Some(Self::Camera),
             _ => None,
         }
     }
@@ -117,6 +125,10 @@ impl ComponentKind {
             Self::Canvas => "Canvas",
             Self::RectTransform => "RectTransform",
             Self::UserInput => "UserInput",
+            Self::PbrMaterial => "PbrMaterial",
+            Self::DirectionalLight => "DirectionalLight",
+            Self::Skybox => "Skybox",
+            Self::Camera => "Camera",
         }
     }
 }
@@ -158,6 +170,48 @@ pub struct ComponentInspect {
     pub fields: Vec<FieldDescriptor>,
 }
 
+
+pub const MAT_FIELDS: [&str; 12] = ["base.r", "base.g", "base.b", "hue", "metallic", "roughness", "clearcoat", "cc_rough", "ior", "emit.r", "emit.g", "emit.b"];
+pub const LIGHT_FIELDS: [&str; 4] = ["color.r", "color.g", "color.b", "intensity"];
+/// Skybox fields 1..39 (field 0 is the enabled flag).
+pub const SKY_FIELDS: [&str; 40] = [
+    "", "zenith.r", "zenith.g", "zenith.b", "horiz.r", "horiz.g", "horiz.b", "ground.r", "ground.g", "ground.b",
+    "nadir.r", "nadir.g", "nadir.b", "band.r", "band.g", "band.b", "top.r", "top.g", "top.b", "top_int",
+    "key.r", "key.g", "key.b", "key_int", "key_sharp", "rim.r", "rim.g", "rim.b", "rim_int",
+    "strip.r", "strip.g", "strip.b", "strip_int", "floor.r", "floor.g", "floor.b", "floor_int",
+    "sky_int", "ibl_int", "floor_dark",
+];
+
+/// Skybox scalar/color mapping: returns (slot) where slot indexes a flat view.
+fn sky_get(k: &crate::scene::Skybox, i: u8) -> Option<f32> {
+    let c3 = |c: [f32; 3], base: u8| c[(i - base) as usize];
+    Some(match i {
+        1..=3 => c3(k.zenith, 1), 4..=6 => c3(k.horizon, 4), 7..=9 => c3(k.ground, 7), 10..=12 => c3(k.nadir, 10),
+        13..=15 => c3(k.horizon_band, 13), 16..=18 => c3(k.top_softbox, 16), 19 => k.top_intensity,
+        20..=22 => c3(k.key_softbox, 20), 23 => k.key_intensity, 24 => k.key_sharpness,
+        25..=27 => c3(k.rim_softbox, 25), 28 => k.rim_intensity, 29..=31 => c3(k.strip, 29), 32 => k.strip_intensity,
+        33..=35 => c3(k.floor_bounce, 33), 36 => k.floor_bounce_intensity, 37 => k.intensity, 38 => k.ibl_intensity,
+        39 => k.floor_darkening,
+        _ => return None,
+    })
+}
+fn sky_set(k: &mut crate::scene::Skybox, i: u8, v: f32) -> bool {
+    let col = v.max(0.0);
+    let nn = v.max(0.0);
+    match i {
+        1..=3 => k.zenith[(i - 1) as usize] = col, 4..=6 => k.horizon[(i - 4) as usize] = col,
+        7..=9 => k.ground[(i - 7) as usize] = col, 10..=12 => k.nadir[(i - 10) as usize] = col,
+        13..=15 => k.horizon_band[(i - 13) as usize] = col, 16..=18 => k.top_softbox[(i - 16) as usize] = col,
+        19 => k.top_intensity = nn, 20..=22 => k.key_softbox[(i - 20) as usize] = col, 23 => k.key_intensity = nn,
+        24 => k.key_sharpness = v.clamp(0.01, 3.0), 25..=27 => k.rim_softbox[(i - 25) as usize] = col, 28 => k.rim_intensity = nn,
+        29..=31 => k.strip[(i - 29) as usize] = col, 32 => k.strip_intensity = nn,
+        33..=35 => k.floor_bounce[(i - 33) as usize] = col, 36 => k.floor_bounce_intensity = nn,
+        37 => k.intensity = nn, 38 => k.ibl_intensity = nn, 39 => k.floor_darkening = v.clamp(0.0, 1.0),
+        _ => return false,
+    }
+    true
+}
+
 pub fn field_meta(component: ComponentKind, field_idx: u8) -> Option<(&'static str, FieldKind, bool)> {
     match (component, field_idx) {
         (ComponentKind::Transform, 0) => Some(("pos.x", FieldKind::Float, true)),
@@ -189,6 +243,14 @@ pub fn field_meta(component: ComponentKind, field_idx: u8) -> Option<(&'static s
         (ComponentKind::RectTransform, 1) => Some(("anch_y", FieldKind::Float, true)),
         (ComponentKind::RectTransform, 2) => Some(("size_x", FieldKind::Float, true)),
         (ComponentKind::RectTransform, 3) => Some(("size_y", FieldKind::Float, true)),
+        (ComponentKind::PbrMaterial, i) if (i as usize) < MAT_FIELDS.len() => Some((MAT_FIELDS[i as usize], if i == 255 { FieldKind::Int } else { FieldKind::Float }, true)),
+        (ComponentKind::DirectionalLight, i) if (i as usize) < LIGHT_FIELDS.len() => Some((LIGHT_FIELDS[i as usize], FieldKind::Float, true)),
+        (ComponentKind::Camera, 0) => Some(("fov_deg", FieldKind::Float, true)),
+        (ComponentKind::Camera, 1) => Some(("near", FieldKind::Float, true)),
+        (ComponentKind::Camera, 2) => Some(("far", FieldKind::Float, true)),
+        (ComponentKind::Camera, 3) => Some(("exposure", FieldKind::Float, true)),
+        (ComponentKind::Skybox, 0) => Some(("enabled", FieldKind::Int, true)),
+        (ComponentKind::Skybox, i) if (i as usize) < SKY_FIELDS.len() => Some((SKY_FIELDS[i as usize], FieldKind::Float, true)),
         _ => None,
     }
 }
@@ -269,6 +331,42 @@ pub fn read_field_value(world: &World, id: FieldId) -> Option<FieldValue> {
                 _ => None,
             }
         }
+        ComponentKind::PbrMaterial => {
+            let m = world.materials.get(e)?;
+            let i = id.field_idx;
+            Some(FieldValue::Float(match i {
+                0..=2 => m.base_color[i as usize],
+                3 => m.hue,
+                4 => m.metallic,
+                5 => m.roughness,
+                6 => m.clearcoat,
+                7 => m.clearcoat_roughness,
+                8 => m.ior,
+                9..=11 => m.emissive[(i - 9) as usize],
+                _ => return None,
+            }))
+        }
+        ComponentKind::DirectionalLight => {
+            let d = world.lights.dense_of(e)?;
+            let i = id.field_idx;
+            Some(FieldValue::Float(match i {
+                0..=2 => world.lights.color[d][i as usize],
+                3 => world.lights.intensity[d],
+                _ => return None,
+            }))
+        }
+        ComponentKind::Camera => {
+            let c = world.cameras.get(e)?;
+            Some(FieldValue::Float(match id.field_idx {
+                0 => c.fov_y_deg, 1 => c.near, 2 => c.far, 3 => c.exposure, _ => return None,
+            }))
+        }
+        ComponentKind::Skybox => {
+            let d = world.skyboxes.dense_of(e)?;
+            let k = &world.skyboxes.data[d];
+            if id.field_idx == 0 { return Some(FieldValue::Int(k.enabled as i32)); }
+            sky_get(k, id.field_idx).map(FieldValue::Float)
+        }
         ComponentKind::Renderable | ComponentKind::UserInput => None,
     }
 }
@@ -304,6 +402,10 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
     if world.canvases.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Canvas, 3); }
     if world.rects.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::RectTransform, 4); }
     if world.parenting.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Parenting, 2); }
+    if world.materials.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::PbrMaterial, 12); }
+    if world.lights.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::DirectionalLight, 4); }
+    if world.skyboxes.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Skybox, 40); }
+    if world.cameras.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Camera, 4); }
     if world.renderables.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Renderable, 0); }
     if world.inputs.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::UserInput, 0); }
 
@@ -341,6 +443,7 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
             }
             world.transforms.revision = world.transforms.revision.wrapping_add(1);
             world.parenting.dirty = true;
+            if e == world.key_light && (3..=5).contains(&id.field_idx) { crate::ui::sync_all_sliders_from_material(world); }
             true
         }
         ComponentKind::Spinner => {
@@ -399,6 +502,52 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 3 => { world.rects.size_delta[d].y = as_f32; true }
                 _ => false,
             }
+        }
+        ComponentKind::PbrMaterial => {
+            let Some(mut m) = world.materials.get(e) else { return false };
+            let i = id.field_idx;
+            let v = as_f32;
+            match i {
+                0..=2 => { m.base_color[i as usize] = v.clamp(0.0, 1.0); m.hue = crate::scene::linear_rgb_to_hue(m.base_color); }
+                3 => m.set_hue(v),
+                4 => m.metallic = v.clamp(0.0, 1.0),
+                5 => m.roughness = v.clamp(0.04, 1.0),
+                6 => m.clearcoat = v.clamp(0.0, 1.0),
+                7 => m.clearcoat_roughness = v.clamp(0.04, 1.0),
+                8 => m.ior = v.clamp(1.0, 2.5),
+                9..=11 => m.emissive[(i - 9) as usize] = v.max(0.0),
+                _ => return false,
+            }
+            world.materials.insert(e, m);
+            crate::ui::sync_all_sliders_from_material(world);
+            true
+        }
+        ComponentKind::DirectionalLight => {
+            let d = match world.lights.dense_of(e) { Some(d) => d, None => return false };
+            match id.field_idx {
+                0..=2 => world.lights.color[d][id.field_idx as usize] = as_f32.max(0.0),
+                3 => world.lights.intensity[d] = as_f32.max(0.0),
+                _ => return false,
+            }
+            true
+        }
+        ComponentKind::Camera => {
+            let Some(mut c) = world.cameras.get(e) else { return false };
+            match id.field_idx {
+                0 => c.fov_y_deg = as_f32.clamp(20.0, 120.0),
+                1 => c.near = as_f32.max(1e-3).min(c.far * 0.5),
+                2 => c.far = as_f32.max(c.near * 2.0),
+                3 => { c.exposure = as_f32.clamp(0.0, 16.0); }
+                _ => return false,
+            }
+            world.cameras.insert(e, c);
+            if id.field_idx == 3 { crate::ui::sync_all_sliders_from_material(world); }
+            true
+        }
+        ComponentKind::Skybox => {
+            let d = match world.skyboxes.dense_of(e) { Some(d) => d, None => return false };
+            if id.field_idx == 0 { world.skyboxes.data[d].enabled = as_i32 != 0; return true; }
+            sky_set(&mut world.skyboxes.data[d], id.field_idx, as_f32)
         }
         ComponentKind::Parenting | ComponentKind::Renderable | ComponentKind::UserInput => false,
     }

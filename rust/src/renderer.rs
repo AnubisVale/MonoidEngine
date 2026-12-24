@@ -1,4 +1,5 @@
 use crate::engine::{InstanceData, RenderSnapshot};
+use crate::scene::MAX_LIGHTS;
 use crate::font_sdf::generate_sdf_atlas;
 use crate::ui::UiInstance;
 use crate::tap_queue::Ray;
@@ -11,88 +12,72 @@ use std::time::Instant;
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     cam_pos: [f32; 4],
-    light_dir: [f32; 4],
-    light_color: [f32; 4],
-    base_color: [f32; 4],
-    mat: [f32; 4],
-    misc: [f32; 4],
-    misc2: [f32; 4],
     cam_fwd: [f32; 4],
+    cam_params: [f32; 4],
+    light_count: [f32; 4],
+    lights_dir: [[f32; 4]; MAX_LIGHTS],
+    lights_col: [[f32; 4]; MAX_LIGHTS],
+    sky_zenith: [f32; 4],
+    sky_horizon: [f32; 4],
+    sky_ground: [f32; 4],
+    sky_nadir: [f32; 4],
+    sky_horizon_band: [f32; 4],
+    sky_top: [f32; 4],
+    sky_key: [f32; 4],
+    sky_rim: [f32; 4],
+    sky_strip: [f32; 4],
+    sky_floor: [f32; 4],
+    sky_params: [f32; 4],
 }
 
-/// Renderer-owned camera + material/light tweaks (no scene/animation state: motion comes from the ECS engine).
-#[derive(Clone, Copy, Debug)]
-pub struct PbrState {
-    pub metallic: f32,
-    pub roughness: f32,
-    pub base_color: [f32; 3], // linear
-    pub hue: f32,
-    pub clearcoat: f32,
-    pub clearcoat_roughness: f32,
-    pub ior: f32,
-    pub exposure: f32,
-    pub light_azimuth: f32,
-    pub light_elevation: f32,
-    pub light_intensity: f32,
-    pub light_temp: f32,
-    pub ibl_intensity: f32,
-}
+fn c4(c: [f32; 3], w: f32) -> [f32; 4] { [c[0], c[1], c[2], w] }
 
-impl Default for PbrState {
-    fn default() -> Self {
-        PbrState {
-            metallic: 1.0, roughness: 0.22, base_color: [1.0, 0.766, 0.336].map(srgb_to_linear), hue: 45.0,
-            clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5, exposure: 0.0,
-            light_azimuth: 35.0, light_elevation: 40.0, light_intensity: 3.0, light_temp: 5600.0, ibl_intensity: 1.0,
-            
-        }
+/// Build the GPU uniform block from the ECS snapshot (Camera, DirectionalLights, Skybox).
+pub fn build_uniforms(snap: &RenderSnapshot, aspect: f32, time: f32, output_is_srgb: bool) -> UniformsData {
+    let cam = snap.camera.camera;
+    let eye = snap.camera.pos;
+    let rot = snap.camera.rot;
+    let fwd = (rot * Vec3::NEG_Z).normalize_or_zero();
+    let up = rot * Vec3::Y;
+    let view_m = Mat4::look_to_rh(eye, fwd, up);
+    let fov = cam.fov_y_deg.clamp(20.0, 120.0);
+    let near = cam.near.max(1e-3);
+    let far = cam.far.max(near * 2.0);
+    let proj = Mat4::perspective_rh(fov.to_radians(), aspect, near, far);
+    let vp = proj * view_m;
+    let k = &snap.skybox;
+    let mut lights_dir = [[0.0f32; 4]; MAX_LIGHTS];
+    let mut lights_col = [[0.0f32; 4]; MAX_LIGHTS];
+    let n = (snap.light_count as usize).min(MAX_LIGHTS);
+    for i in 0..n {
+        let l = &snap.lights[i];
+        lights_dir[i] = [l.dir_to_light[0], l.dir_to_light[1], l.dir_to_light[2], l.intensity.max(0.0)];
+        lights_col[i] = c4(l.color, 0.0);
     }
-}
-
-fn srgb_to_linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } }
-
-fn hsv_to_linear_rgb(h: f32, sat: f32, v: f32) -> [f32; 3] {
-    let h = ((h % 360.0) + 360.0) % 360.0;
-    let c = v * sat;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = v - c;
-    let (r, g, b) = match (h / 60.0) as i32 {
-        0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x),
-        3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x),
+    let u = Uniforms {
+        view_proj: vp.to_cols_array_2d(),
+        cam_pos: [eye.x, eye.y, eye.z, time],
+        cam_fwd: [fwd.x, fwd.y, fwd.z, aspect],
+        cam_params: [cam.exposure.max(0.0), (fov.to_radians() * 0.5).tan(), 0.0, if output_is_srgb { 1.0 } else { 0.0 }],
+        light_count: [n as f32, 0.0, 0.0, 0.0],
+        lights_dir,
+        lights_col,
+        sky_zenith: c4(k.zenith, if k.enabled { 1.0 } else { 0.0 }),
+        sky_horizon: c4(k.horizon, 0.0),
+        sky_ground: c4(k.ground, 0.0),
+        sky_nadir: c4(k.nadir, 0.0),
+        sky_horizon_band: c4(k.horizon_band, 0.0),
+        sky_top: c4(k.top_softbox, k.top_intensity),
+        sky_key: c4(k.key_softbox, k.key_intensity),
+        sky_rim: c4(k.rim_softbox, k.rim_intensity),
+        sky_strip: c4(k.strip, k.strip_intensity),
+        sky_floor: c4(k.floor_bounce, k.floor_bounce_intensity),
+        sky_params: [k.intensity.max(0.0), k.ibl_intensity.max(0.0), k.floor_darkening, k.key_sharpness],
     };
-    [r + m, g + m, b + m].map(srgb_to_linear)
+    UniformsData { uniforms: u, view_proj: vp, eye }
 }
 
-impl PbrState {
-    /// id: 2 metallic, 3 roughness, 4 base hue (deg), 10 exposure EV, 11 light azimuth
-    pub fn set_param(&mut self, id: i32, v: f32) {
-        match id {
-            2 => self.metallic = v.clamp(0.0, 1.0),
-            3 => self.roughness = v.clamp(0.04, 1.0),
-            4 => { self.hue = v; self.base_color = hsv_to_linear_rgb(v, 0.75, 0.95); }
-            10 => self.exposure = v.clamp(-4.0, 6.0),
-            11 => self.light_azimuth = v,
-            _ => {}
-        }
-    }
-    pub fn get_param(&self, id: i32) -> f32 {
-        match id {
-            2 => self.metallic, 3 => self.roughness, 4 => self.hue, 10 => self.exposure, 11 => self.light_azimuth,
-            _ => 0.0,
-        }
-    }
-}
-
-fn kelvin_to_rgb(k: f32) -> [f32; 3] {
-    let t = (k / 100.0).clamp(10.0, 400.0);
-    let r = if t <= 66.0 { 255.0 } else { 329.698727446 * (t - 60.0).powf(-0.1332047592) };
-    let g = if t <= 66.0 { 99.4708025861 * t.ln() - 161.1195681661 } else { 288.1221695283 * (t - 60.0).powf(-0.0755148492) };
-    let b = if t >= 66.0 { 255.0 } else if t <= 19.0 { 0.0 } else { 138.5177312231 * (t - 10.0).ln() - 305.0447927307 };
-    [r, g, b].map(|c| {
-        let c = c.clamp(0.0, 255.0) / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    })
-}
+pub struct UniformsData { uniforms: Uniforms, pub view_proj: Mat4, pub eye: Vec3 }
 
 struct GpuMesh {
     vb: wgpu::Buffer,
@@ -213,9 +198,7 @@ impl Renderer {
         let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("uniforms"),
             contents: bytemuck::bytes_of(&Uniforms {
-                view_proj: Mat4::IDENTITY.to_cols_array_2d(), cam_pos: [0.0; 4], light_dir: [0.0; 4],
-                light_color: [0.0; 4], base_color: [0.0; 4], mat: [0.0; 4], misc: [0.0; 4], misc2: [0.0; 4],
-                cam_fwd: [0.0; 4],
+                view_proj: Mat4::IDENTITY.to_cols_array_2d(), ..bytemuck::Zeroable::zeroed()
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -395,7 +378,7 @@ impl Renderer {
             label: None, bind_group_layouts: &[&core.bind_layout], push_constant_ranges: &[],
         });
         let vattrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3, 4 => Float32x3, 5 => Float32x4, 6 => Float32x2];
-        let iattrs = wgpu::vertex_attr_array![7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32];
+        let iattrs = wgpu::vertex_attr_array![7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32, 12 => Float32x3, 13 => Float32x4, 14 => Float32x4, 15 => Float32x4];
         let vbl = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vattrs };
         let ibl = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<InstanceData>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &iattrs };
         let targets = [Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })];
@@ -465,7 +448,7 @@ impl Renderer {
         (self.eye, (target - self.eye).normalize_or_zero())
     }
 
-    pub fn render(&mut self, st: &PbrState, snap: &RenderSnapshot) {
+    pub fn render(&mut self, snap: &RenderSnapshot) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
@@ -487,34 +470,11 @@ impl Renderer {
         let view = frame.texture.create_view(&Default::default());
 
         let aspect = s.config.width as f32 / s.config.height.max(1) as f32;
-        // Camera comes purely from the ECS player entity (free-fly character controller).
-        let _ = st;
-        let eye = snap.camera_pos;
-        let rot = snap.camera_rot;
-        let fwd = (rot * Vec3::NEG_Z).normalize_or_zero();
-        let up = rot * Vec3::Y;
-        let view_m = Mat4::look_to_rh(eye, fwd, up);
-        let proj = Mat4::perspective_rh(45f32.to_radians(), aspect, 0.05, 200.0);
-
-        let m = &snap.material;
-        let az = m.light_azimuth.to_radians();
-        let el = m.light_elevation.to_radians();
-        let l = Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos());
-        let lc = kelvin_to_rgb(m.light_temp);
-
-        let u = Uniforms {
-            view_proj: (proj * view_m).to_cols_array_2d(),
-            cam_pos: [eye.x, eye.y, eye.z, t],
-            light_dir: [l.x, l.y, l.z, m.light_intensity],
-            light_color: [lc[0], lc[1], lc[2], 1.0],
-            base_color: [m.base_color[0], m.base_color[1], m.base_color[2], 1.0],
-            mat: [m.metallic, m.roughness, m.clearcoat, m.clearcoat_roughness],
-            misc: [m.ior, m.exposure.max(0.05).log2(), m.ibl_intensity, 0.0],
-            misc2: [0.0, 1.0, if s.srgb { 1.0 } else { 0.0 }, 1.0],
-            cam_fwd: [fwd.x, fwd.y, fwd.z, aspect],
-        };
-        self.inv_view_proj = (proj * view_m).inverse();
-        self.eye = eye;
+        // Camera, lights and sky all come from explicit ECS components via the snapshot.
+        let ud = build_uniforms(snap, aspect, t, s.srgb);
+        let u = ud.uniforms;
+        self.inv_view_proj = ud.view_proj.inverse();
+        self.eye = ud.eye;
         self.view_size = (s.config.width as f32, s.config.height as f32);
         core.queue.write_buffer(&core.ubuf, 0, bytemuck::bytes_of(&u));
 

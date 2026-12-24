@@ -9,6 +9,7 @@ pub mod scheduler;
 pub mod font_sdf;
 pub mod ui;
 pub mod inspector;
+pub mod scene;
 
 #[cfg(target_os = "android")]
 mod android;
