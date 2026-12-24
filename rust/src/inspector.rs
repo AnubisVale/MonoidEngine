@@ -1660,7 +1660,7 @@ pub fn inspector_tick_system(world: &mut World) {
         return;
     }
     world.inspector.refresh_tick = world.inspector.refresh_tick.wrapping_add(1);
-    if world.inspector.refresh_tick % 8 == 0 {
+    if world.inspector.refresh_tick & 7 == 0 {
         let len = world.inspector.live_field_texts.len();
         for i in 0..len {
             let (fid, txt_e, prev_val) = world.inspector.live_field_texts[i];

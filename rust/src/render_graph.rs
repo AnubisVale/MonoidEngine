@@ -475,8 +475,8 @@ pub fn build_engine_frame_graph(
 ) -> Result<CompiledGraph<FramePassKey>, GraphError> {
     let fw = width.max(1);
     let fh = height.max(1);
-    let hw = ((fw + 1) / 2).max(1);
-    let hh = ((fh + 1) / 2).max(1);
+    let hw = fw.div_ceil(2).max(1);
+    let hh = fh.div_ceil(2).max(1);
     let hiz_mips = ((fw.max(fh) as f32).log2().floor() as u32 + 1).clamp(1, 7);
 
     let tex2d = |w: u32, h: u32, mips: u32, fmt: &'static str| TextureDesc {

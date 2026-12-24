@@ -54,8 +54,8 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
     for i in 0..s.test_objects.len() {
         let pi = glam::Vec3::from(w.transforms.get(s.test_objects[i]).unwrap().pos);
         assert!((pi.y - (-1.22)).abs() < 1e-4);
-        for j in (i + 1)..s.test_objects.len() {
-            let pj = glam::Vec3::from(w.transforms.get(s.test_objects[j]).unwrap().pos);
+        for (j, &obj_j) in s.test_objects.iter().enumerate().skip(i + 1) {
+            let pj = glam::Vec3::from(w.transforms.get(obj_j).unwrap().pos);
             assert!(pi.distance(pj) > 0.9, "Props {i} and {j} too close: {}", pi.distance(pj));
         }
     }

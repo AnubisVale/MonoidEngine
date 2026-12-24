@@ -1637,8 +1637,8 @@ pub fn collect_ui_instances(
             }
         }
     };
-    for sd in 0..world.ui_sliders.len() { push_target(world.ui_sliders.entity[sd], 12.0, 14.0); }
-    for bd in 0..world.ui_buttons.len() { push_target(world.ui_buttons.entity[bd], 0.0, 0.0); }
+    for &e in world.ui_sliders.entity.iter().take(world.ui_sliders.len()) { push_target(e, 12.0, 14.0); }
+    for &e in world.ui_buttons.entity.iter().take(world.ui_buttons.len()) { push_target(e, 0.0, 0.0); }
     for dd in 0..world.ui_draggables.len() {
         if world.ui_draggables.enabled[dd] != 0 { push_target(world.ui_draggables.entity[dd], 0.0, 0.0); }
     }

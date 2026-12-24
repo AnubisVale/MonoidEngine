@@ -361,7 +361,7 @@ fn button_morph_smoothstep_curve_sequential_and_parallel() {
     assert!((smoothstep01(1.0) - smoothstep01(1.0 - h)) / h < 1e-3, "zero derivative at 1");
     for n in [1usize, 2048] {
         let (mut w, _) = button_world(n);
-        for i in 0..n { w.buttons.toggled[i] = 1; }
+        for t in w.buttons.toggled.iter_mut().take(n) { *t = 1; }
         // advance to linear_t = 0.25: speed 2.2/s -> 0.25/2.2 s
         let dt = 0.25 / 2.2 / 50.0;
         for _ in 0..50 { button_morph_system(dt, &pool, &mut w.buttons); }
@@ -372,7 +372,7 @@ fn button_morph_smoothstep_curve_sequential_and_parallel() {
         for _ in 0..200 { button_morph_system(1.0 / 120.0, &pool, &mut w.buttons); }
         for i in 0..n { assert_eq!(w.buttons.linear_t[i], 1.0); assert_eq!(w.buttons.morph[i], 1.0); }
         // full transition duration ~0.45 s
-        for i in 0..n { w.buttons.toggled[i] = 0; }
+        for t in w.buttons.toggled.iter_mut().take(n) { *t = 0; }
         let mut steps = 0;
         while w.buttons.linear_t[0] > 0.0 { button_morph_system(1.0 / 120.0, &pool, &mut w.buttons); steps += 1; }
         let secs = steps as f32 / 120.0;

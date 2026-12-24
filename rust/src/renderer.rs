@@ -94,8 +94,8 @@ pub fn build_uniforms(
     output_is_srgb: bool,
 ) -> UniformsData {
     let aspect = full_w as f32 / full_h.max(1) as f32;
-    let half_w = ((full_w + 1) / 2).max(1) as f32;
-    let half_h = ((full_h + 1) / 2).max(1) as f32;
+    let half_w = full_w.div_ceil(2).max(1) as f32;
+    let half_h = full_h.div_ceil(2).max(1) as f32;
     let cam = snap.camera.camera;
     let eye = snap.camera.pos;
     let rot = snap.camera.rot;
@@ -471,8 +471,8 @@ struct GiTargets {
 fn build_gi_targets(core: &Core, w: u32, h: u32) -> GiTargets {
     let w = w.max(1);
     let h = h.max(1);
-    let half_w = ((w + 1) / 2).max(1);
-    let half_h = ((h + 1) / 2).max(1);
+    let half_w = w.div_ceil(2).max(1);
+    let half_h = h.div_ceil(2).max(1);
     let max_dim = w.max(h) as f32;
     let hiz_mips = (max_dim.log2().floor() as u32 + 1).clamp(1, MAX_HIZ_MIPS);
 
@@ -1412,7 +1412,7 @@ impl Renderer {
                 let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("HiZPyramidPass"), timestamp_writes: None });
                 cp.set_pipeline(&core.hiz_copy_pipe);
                 cp.set_bind_group(0, &ctx.targets.hiz_copy_bind, &[]);
-                cp.dispatch_workgroups((ctx.fw + 7) / 8, (ctx.fh + 7) / 8, 1);
+                cp.dispatch_workgroups(ctx.fw.div_ceil(8), ctx.fh.div_ceil(8), 1);
 
                 cp.set_pipeline(&core.hiz_down_pipe);
                 let mut mw = ctx.fw;
@@ -1421,7 +1421,7 @@ impl Renderer {
                     mw = (mw / 2).max(1);
                     mh = (mh / 2).max(1);
                     cp.set_bind_group(0, bg, &[]);
-                    cp.dispatch_workgroups((mw + 7) / 8, (mh + 7) / 8, 1);
+                    cp.dispatch_workgroups(mw.div_ceil(8), mh.div_ceil(8), 1);
                 }
             }
             FramePassKey::VoxelInject => {
@@ -1436,7 +1436,7 @@ impl Renderer {
                 let mut dim = VOXEL_DIM;
                 for bg in &core.voxel_mip_binds[ctx.ping] {
                     dim = (dim / 2).max(1);
-                    let g = (dim + 3) / 4;
+                    let g = dim.div_ceil(4);
                     cp.set_bind_group(0, bg, &[]);
                     cp.dispatch_workgroups(g, g, g);
                 }
@@ -1445,7 +1445,7 @@ impl Renderer {
                 let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("GiResolvePass"), timestamp_writes: None });
                 cp.set_pipeline(&core.gi_resolve_pipe);
                 cp.set_bind_group(0, &ctx.targets.gi_resolve_binds[ctx.ping], &[]);
-                cp.dispatch_workgroups((ctx.targets.half_w + 7) / 8, (ctx.targets.half_h + 7) / 8, 1);
+                cp.dispatch_workgroups(ctx.targets.half_w.div_ceil(8), ctx.targets.half_h.div_ceil(8), 1);
             }
             FramePassKey::Composite => {
                 let mut rp = ctx.enc.begin_render_pass(&wgpu::RenderPassDescriptor {

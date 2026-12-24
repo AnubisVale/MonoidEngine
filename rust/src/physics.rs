@@ -444,10 +444,7 @@ fn evolve_triangle(s: &mut Simplex, dir: &mut Vec3) -> bool {
         s.set3(a, c, b);
         *dir = -abc;
     }
-    if dir.length_squared() < 1e-12 {
-        return true;
-    }
-    false
+    dir.length_squared() < 1e-12
 }
 
 fn evolve_tetrahedron(s: &mut Simplex, dir: &mut Vec3) -> bool {
