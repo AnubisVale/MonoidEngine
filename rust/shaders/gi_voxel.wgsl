@@ -114,7 +114,7 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (any(abs(sp) > half_ext + vec3<f32>(shell))) { continue; }
 
         let morph = m.model_rot[3].y;
-        let is_uniform = abs(extents.x - extents.y) < 0.02 && abs(extents.x - extents.z) < 0.02;
+        let is_uniform = morph >= 0.0 && abs(extents.x - extents.y) < 0.02 && abs(extents.x - extents.z) < 0.02;
         var d_world = 0.0;
         var n_local = vec3<f32>(0.0, 1.0, 0.0);
         if (is_uniform) {

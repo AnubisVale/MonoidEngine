@@ -19,7 +19,7 @@ pub use stores::{
     button_morph_system, button_raycast_system, character_controller_system,
     character_controller_system_ex, input_ingest_system, smoothstep01, spinner_system,
     transform_matrix_system, Button, ButtonStore, CharacterController, CharacterControllerStore,
-    RenderableStore, SendPtr, Spinner, SpinnerStore, Transform, TransformStore, UserInputStore, MAX_PITCH,
+    MeshRenderer, MeshRendererStore, RenderableStore, SendPtr, Spinner, SpinnerStore, Transform, TransformStore, UserInputStore, MAX_PITCH,
     MIN_PITCH, PITCH_LIMIT,
 };
 pub use world::{BuiltinIds, World};

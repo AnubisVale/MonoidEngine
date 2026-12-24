@@ -597,45 +597,55 @@ pub fn character_controller_system_ex(
     });
 }
 
-// ---------------------------------------------------------------- Renderable (SoA marker)
+// ---------------------------------------------------------------- MeshRenderer (SoA)
 
-#[derive(Default, Debug)]
-pub struct RenderableStore {
-    pub sparse: Vec<u32>,
-    pub dense_entities: Vec<u32>,
-    pub transform_dense: Vec<u32>,
-    pub mesh_id: Vec<u32>,
+/// Renders an entity using a generational `MeshHandle` stored in `World::meshes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeshRenderer {
+    pub mesh: mesh::MeshHandle,
+    pub visible: bool,
+    pub cast_shadows: bool,
 }
 
-impl RenderableStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn insert(&mut self, e: Entity, mesh_id: u32, transforms: &TransformStore) {
-        let td = transforms.dense_of(e).map(|d| d as u32).unwrap_or(NONE);
-        if let Some(d) = self.dense_of(e) { self.mesh_id[d] = mesh_id; self.transform_dense[d] = td; return; }
-        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
-        self.dense_entities.push(e.index);
-        self.transform_dense.push(td);
-        self.mesh_id.push(mesh_id);
-    }
-    pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
-        self.sparse[e.index as usize] = NONE;
-        let last = self.dense_entities.len() - 1;
-        self.dense_entities.swap_remove(d);
-        self.transform_dense.swap_remove(d);
-        self.mesh_id.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
-        true
-    }
-    pub fn relink(&mut self, transforms: &TransformStore) {
-        for i in 0..self.dense_entities.len() {
-            self.transform_dense[i] = sparse_lookup(&transforms.sparse, self.dense_entities[i]).map(|d| d as u32).unwrap_or(NONE);
+impl Default for MeshRenderer {
+    fn default() -> Self {
+        Self {
+            mesh: mesh::MeshHandle::new(0, 1),
+            visible: true,
+            cast_shadows: true,
         }
     }
 }
+
+impl MeshRenderer {
+    #[inline]
+    pub const fn new(mesh: mesh::MeshHandle) -> Self {
+        Self { mesh, visible: true, cast_shadows: true }
+    }
+}
+
+crate::define_soa_store!(MeshRendererStore, MeshRenderer, {
+    mesh: mesh::MeshHandle,
+    visible: bool,
+    cast_shadows: bool,
+}, reflect("MeshRenderer") {
+    "mesh_index": FieldKind::Int { min: 0, max: 1024 } =>
+        get(|s, d| FieldValue::Int(s.mesh[d].index as i32)),
+        set(|s, d, v| {
+            let idx = v.as_i32().max(0) as u32;
+            let generation = s.mesh[d].generation.max(1);
+            s.mesh[d] = mesh::MeshHandle::new(idx, generation);
+        }),
+    "visible": FieldKind::Bool =>
+        get(|s, d| FieldValue::Int(i32::from(s.visible[d]))),
+        set(|s, d, v| { s.visible[d] = v.as_i32() != 0; }),
+    "cast_shadows": FieldKind::Bool =>
+        get(|s, d| FieldValue::Int(i32::from(s.cast_shadows[d]))),
+        set(|s, d, v| { s.cast_shadows[d] = v.as_i32() != 0; }),
+});
+
+/// Compatibility alias for legacy code referencing `RenderableStore`.
+pub type RenderableStore = MeshRendererStore;
 
 
 // ---------------------------------------------------------------- Declarative ErasedStore reflection
@@ -752,5 +762,4 @@ crate::impl_erased_store!(
     }
 );
 
-crate::impl_erased_store!(RenderableStore, "Renderable", marker);
 crate::impl_erased_store!(UserInputStore, "UserInput", marker);

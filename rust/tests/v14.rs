@@ -70,7 +70,7 @@ fn v14_bsdf_ecs_fields_inspector_clamps_and_gpu_alignment() {
     assert!(close(gpu.extra[0], 100.0));
 
     let sn = snap(&w);
-    assert_eq!(sn.instances.len(), 11);
+    assert_eq!(sn.instances.len(), 43);
     assert!(sn.instances.iter().any(|i| close(i.material.extra[0], 100.0) && close(i.material.aniso_irid[0], -1.0)));
 }
 

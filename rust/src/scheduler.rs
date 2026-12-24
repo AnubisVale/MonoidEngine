@@ -258,7 +258,8 @@ impl ComponentMask {
     pub const BUTTON: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.button);
     pub const USER_INPUT: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.user_input);
     pub const CHARACTER_CONTROLLER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.character_controller);
-    pub const RENDERABLE: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.renderable);
+    pub const MESH_RENDERER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.mesh_renderer);
+    pub const RENDERABLE: ComponentMask = Self::MESH_RENDERER;
     pub const PARENTING: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.parenting);
     pub const UI: ComponentMask = BuiltinIds::DEFAULT.ui_mask();
     pub const PHYSICS: ComponentMask = BuiltinIds::DEFAULT.collider_mask();

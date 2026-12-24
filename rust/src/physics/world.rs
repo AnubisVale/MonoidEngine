@@ -33,20 +33,42 @@ impl PhysicsScratch {
 }
 
 /// Extract world-space (scale, rot, pos) for an entity: exact local transform for roots,
-/// or decomposed `world_mat` for parented entities (e.g. Child Cube).
+/// cached `world_mat` for parented entities once clean, or exact composed ancestor chain when dirty.
 fn entity_world_trs(world: &World, e: Entity) -> Option<(Vec3, Quat, Vec3)> {
     let td = world.transforms().dense_of(e)?;
-    let has_parent = world.parenting().parent_of(e).is_some();
-    if has_parent {
-        let (s, r, t) = world.transforms().world_mat[td].to_scale_rotation_translation();
-        Some((s, r, t))
-    } else {
-        Some((
+    if world.parenting().parent_of(e).is_none() {
+        return Some((
             Vec3::from(world.transforms().scale[td]),
             world.transforms().rot[td],
             Vec3::from(world.transforms().pos[td]),
-        ))
+        ));
     }
+    if !world.parenting().dirty {
+        return Some(world.transforms().world_mat[td].to_scale_rotation_translation());
+    }
+    let mut mat = glam::Mat4::from_scale_rotation_translation(
+        Vec3::from(world.transforms().scale[td]),
+        world.transforms().rot[td],
+        Vec3::from(world.transforms().pos[td]),
+    );
+    let mut cur = world.parenting().parent_of(e);
+    let mut guard = 0u32;
+    while let Some(p) = cur {
+        if let Some(ptd) = world.transforms().dense_of(p) {
+            let pmat = glam::Mat4::from_scale_rotation_translation(
+                Vec3::from(world.transforms().scale[ptd]),
+                world.transforms().rot[ptd],
+                Vec3::from(world.transforms().pos[ptd]),
+            );
+            mat = pmat * mat;
+        }
+        cur = world.parenting().parent_of(p);
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+    }
+    Some(mat.to_scale_rotation_translation())
 }
 
 /// Gather all enabled colliders in the ECS world into `out` (clears `out` while keeping capacity).

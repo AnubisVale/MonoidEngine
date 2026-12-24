@@ -288,7 +288,7 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
 fn floor_is_100x100m_and_matches_visual_mesh_bounds_exactly() {
     use pbrviz::ecs::{Transform, World};
     use pbrviz::engine::{spawn_scene, FLOOR_HALF_EXTENT_M, FLOOR_THICKNESS_M, FLOOR_TOP_Y};
-    use pbrviz::mesh::morph_mesh;
+    use pbrviz::mesh::generate_box;
     use pbrviz::physics::ConvexShape;
 
     let mut w = World::default();
@@ -296,8 +296,8 @@ fn floor_is_100x100m_and_matches_visual_mesh_bounds_exactly() {
     let tf: Transform = w.transforms().get(s.floor).expect("Floor transform");
     let bc = w.box_colliders().get(s.floor).expect("Floor BoxCollider");
 
-    // Compute exact visual world AABB from morph_mesh() vertices transformed by Floor's Transform.
-    let mesh = morph_mesh();
+    // Compute exact visual world AABB from the pure unit Box mesh vertices transformed by Floor's Transform.
+    let mesh = generate_box(Vec3::splat(0.5));
     let mut vis_min = Vec3::splat(f32::INFINITY);
     let mut vis_max = Vec3::splat(f32::NEG_INFINITY);
     let pos = Vec3::from(tf.pos);
@@ -383,14 +383,13 @@ fn standing_on_static_cube_center_edge_and_looking_down_has_zero_sliding() {
     use glam::{Quat, Vec3A};
     use pbrviz::ecs::World;
     use pbrviz::engine::{spawn_scene, FLOOR_TOP_Y, PROP_SCALE};
-    use pbrviz::mesh::CUBE_HALF;
     use pbrviz::scheduler::{BatchPool, Scheduler, TickContext};
 
     let pool = BatchPool::new();
     let sched = Scheduler::engine_default();
     let mut ctx = TickContext::new(pool.num_workers());
 
-    let prop_half = PROP_SCALE * CUBE_HALF; // 0.4608 m
+    let prop_half = PROP_SCALE * 0.5; // 0.32 m (pure unit Box half-extent = 0.5)
     let prop_top_y = FLOOR_TOP_Y + 2.0 * prop_half; // -0.6184 m
 
     // Test 1: center of static prop cube ("Mirror Chrome"), plus camera pitched 60 deg downward!
@@ -431,4 +430,294 @@ fn standing_on_static_cube_center_edge_and_looking_down_has_zero_sliding() {
             "{label}: player slid horizontally on static cube! drift={horiz_drift:.6} m"
         );
     }
+}
+
+
+// ---------------- v21: Procedural Mesh Engine, MeshRenderer Reflection & Parkour Course ----------------
+
+#[test]
+fn mesh_renderer_reflection_inspector_edit_and_snapshot_batching() {
+    use pbrviz::ecs::{BuiltinIds, FieldValue, MeshRenderer, Transform, World};
+    use pbrviz::engine::{fill_snapshot, RenderSnapshot};
+    use pbrviz::inspector::{apply_field_edit, inspect_entity, FieldId};
+    use pbrviz::mesh::{generate_mesh, ProceduralMesh};
+
+    let mut w = World::default();
+    let e = w.spawn();
+    w.insert_name(e, "TestProp");
+    w.insert_transform(e, Transform::default());
+    let builtins = w.meshes.builtins;
+    w.insert_mesh_renderer(e, MeshRenderer::new(builtins.unit_box));
+
+    // Verify MeshRenderer appears in generic Inspector reflection with 3 fields
+    let comps = inspect_entity(&w, e);
+    let mr_comp = comps
+        .iter()
+        .find(|c| c.component == BuiltinIds::DEFAULT.mesh_renderer)
+        .expect("MeshRenderer must be inspectable");
+    assert_eq!(mr_comp.name, "MeshRenderer");
+    assert_eq!(mr_comp.fields.len(), 3);
+
+    // Edit mesh_index -> sphere slot (3), visible -> false, cast_shadows -> false
+    assert!(apply_field_edit(
+        &mut w,
+        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 0 },
+        FieldValue::Int(builtins.sphere.index as i32),
+    ));
+    assert_eq!(w.mesh_renderers().get(e).unwrap().mesh.index, builtins.sphere.index);
+
+    assert!(apply_field_edit(
+        &mut w,
+        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 1 },
+        FieldValue::Int(0),
+    ));
+    assert!(!w.mesh_renderers().get(e).unwrap().visible);
+
+    assert!(apply_field_edit(
+        &mut w,
+        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 2 },
+        FieldValue::Int(0),
+    ));
+    assert!(!w.mesh_renderers().get(e).unwrap().cast_shadows);
+
+    // Hidden MeshRenderer must not appear in RenderSnapshot
+    let mut snap = RenderSnapshot::default();
+    fill_snapshot(&mut snap, &w, 120.0, 1, 0);
+    assert_eq!(snap.instances.len(), 0);
+
+    // Re-enable visibility -> appears with sphere MeshHandle & zero-copy cached MeshTableSnapshot
+    assert!(apply_field_edit(
+        &mut w,
+        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 1 },
+        FieldValue::Int(1),
+    ));
+    let _ = w.meshes.snapshot();
+    fill_snapshot(&mut snap, &w, 120.0, 2, 0);
+    assert_eq!(snap.instances.len(), 1);
+    assert_eq!(snap.draw_batches.len(), 1);
+    assert_eq!(snap.draw_batches[0].mesh, builtins.sphere);
+    let table_ptr = std::sync::Arc::as_ptr(&snap.mesh_table);
+
+    // Second snapshot with unchanged MeshAssets::revision() reuses exact same Arc<MeshTableSnapshot>
+    fill_snapshot(&mut snap, &w, 120.0, 3, 0);
+    assert_eq!(std::sync::Arc::as_ptr(&snap.mesh_table), table_ptr);
+
+    // Replacing a custom mesh bumps revision; removing it makes stale handle safely skipped
+    let custom = w.meshes.insert_procedural("CustomCyl", ProceduralMesh::Cylinder { radius: 0.4, height: 1.5, segments: 16 });
+    w.insert_mesh_renderer(e, MeshRenderer::new(custom));
+    let rev_before = w.meshes.revision();
+    let new_desc = ProceduralMesh::Cylinder { radius: 0.6, height: 2.0, segments: 20 };
+    assert!(w.meshes.replace(custom, new_desc, generate_mesh(new_desc)));
+    assert!(w.meshes.revision() > rev_before);
+    fill_snapshot(&mut snap, &w, 120.0, 4, 0);
+    assert_eq!(snap.mesh_table.revision, w.meshes.revision());
+    assert_eq!(snap.instances.len(), 1);
+
+    assert!(w.meshes.remove(custom));
+    fill_snapshot(&mut snap, &w, 120.0, 5, 0);
+    assert_eq!(snap.instances.len(), 0, "stale MeshHandle must be skipped safely");
+}
+
+#[test]
+fn parkour_course_pure_box_colliders_no_overlap_and_mathematically_jumpable() {
+    use pbrviz::ecs::World;
+    use pbrviz::engine::{spawn_scene, FLOOR_TOP_Y};
+    use pbrviz::locomotion::LocomotionController;
+    use pbrviz::physics::ConvexShape;
+    use pbrviz::scheduler::{BatchPool, Scheduler, TickContext};
+
+    let pool = BatchPool::new();
+    let sched = Scheduler::engine_default();
+    let mut ctx = TickContext::new(pool.num_workers());
+    let mut w = World::default();
+    let s = spawn_scene(&mut w);
+    w.tick(0.0, &pool, &sched, &mut ctx);
+
+    let builtins = w.meshes.builtins;
+    assert!(s.parkour_blocks.len() >= 15, "expected substantial parkour course");
+
+    // Inspector Canvas world AABB
+    let cd = w.canvases().dense_of(s.inspector_canvas).unwrap();
+    let td = w.transforms().dense_of(s.inspector_canvas).unwrap();
+    let wm = w.transforms().world_mat[td];
+    let half_w = (w.canvases().width_px[cd] / w.canvases().pixels_per_unit[cd]) * 0.5;
+    let half_h = (w.canvases().height_px[cd] / w.canvases().pixels_per_unit[cd]) * 0.5;
+    let mut c_min = Vec3::splat(f32::INFINITY);
+    let mut c_max = Vec3::splat(f32::NEG_INFINITY);
+    for sx in [-1.0f32, 1.0] {
+        for sy in [-1.0f32, 1.0] {
+            for sz in [-0.15f32, 0.15] {
+                let p = wm.transform_point3(Vec3::new(sx * half_w, sy * half_h, sz));
+                c_min = c_min.min(p);
+                c_max = c_max.max(p);
+            }
+        }
+    }
+
+    // 1. Verify every parkour block + beacon uses pure unit Box mesh, no Button morph, exact BoxCollider, no Inspector overlap
+    let mut all_parkour = s.parkour_blocks.clone();
+    all_parkour.push(s.parkour_beacon);
+    for &e in &all_parkour {
+        let mr = w.mesh_renderers().get(e).expect("parkour block has MeshRenderer");
+        assert_eq!(mr.mesh, builtins.unit_box, "parkour block {:?} must use pure Box mesh", w.names().get(e));
+        assert!(w.buttons().dense_of(e).is_none(), "parkour block {:?} must not morph", w.names().get(e));
+        let bc = w.box_colliders().get(e).expect("parkour block has BoxCollider");
+        assert_eq!(bc.half_extents, [0.5, 0.5, 0.5], "exact unit Box half_extents");
+        let tf = w.transforms().get(e).unwrap();
+        let aabb = ConvexShape::from_box(&bc, Vec3::from(tf.pos), tf.rot, Vec3::from(tf.scale)).world_aabb();
+        let overlap = aabb.min.x <= c_max.x && aabb.max.x >= c_min.x
+            && aabb.min.y <= c_max.y && aabb.max.y >= c_min.y
+            && aabb.min.z <= c_max.z && aabb.max.z >= c_min.z;
+        assert!(!overlap, "parkour block {:?} overlaps Inspector", w.names().get(e));
+    }
+
+    // 2. Verify every consecutive jump in parkour_blocks is mathematically reachable with LocomotionController::default()
+    let loco = LocomotionController::default();
+    let g = -loco.gravity[1] * loco.gravity_scale; // 9.81 m/s^2
+    let v0 = loco.jump_speed; // 5.2 m/s
+    let max_jump_height = (v0 * v0) / (2.0 * g); // ~1.378 m
+    let capsule_radius = w.capsule_colliders().get(s.player).unwrap().radius;
+
+    // Entry step must be reachable from the Floor
+    let first_tf = w.transforms().get(s.parkour_blocks[0]).unwrap();
+    let first_top = first_tf.pos.y + first_tf.scale.y * 0.5;
+    assert!(
+        first_top - FLOOR_TOP_Y < max_jump_height - 0.15,
+        "first step height {} exceeds comfortable jump apex {}",
+        first_top - FLOOR_TOP_Y, max_jump_height
+    );
+
+    for pair in s.parkour_blocks.windows(2) {
+        let a_tf = w.transforms().get(pair[0]).unwrap();
+        let b_tf = w.transforms().get(pair[1]).unwrap();
+        let a_top = a_tf.pos.y + a_tf.scale.y * 0.5;
+        let b_top = b_tf.pos.y + b_tf.scale.y * 0.5;
+        let dy = b_top - a_top;
+        assert!(
+            dy < max_jump_height - 0.15,
+            "jump {:?} -> {:?} dy={dy:.3}m exceeds comfortable jump height {max_jump_height:.3}m",
+            w.names().get(pair[0]), w.names().get(pair[1])
+        );
+        // Horizontal edge-to-edge clearance between AABB footprints in XZ
+        let dx = ((b_tf.pos.x - a_tf.pos.x).abs() - (a_tf.scale.x + b_tf.scale.x) * 0.5).max(0.0);
+        let dz = ((b_tf.pos.z - a_tf.pos.z).abs() - (a_tf.scale.z + b_tf.scale.z) * 0.5).max(0.0);
+        let edge_gap = (dx * dx + dz * dz).sqrt();
+        // Air time to land at height delta dy
+        let disc = (v0 * v0 - 2.0 * g * dy).max(0.0);
+        let t_air = (v0 + disc.sqrt()) / g;
+        // Reachable edge gap at walk speed (plus capsule radius edge forgiveness)
+        let walk_reach = loco.walk_speed * t_air + capsule_radius;
+        assert!(
+            edge_gap < walk_reach - 0.25,
+            "jump {:?} -> {:?} gap={edge_gap:.3}m exceeds walk reach {walk_reach:.3}m (dy={dy:.3}m)",
+            w.names().get(pair[0]), w.names().get(pair[1])
+        );
+    }
+
+    // 3. Verify Procedural Mesh Showcase (Cylinder, Sphere, Capsule, Quad)
+    let expected_handles = [builtins.cylinder, builtins.sphere, builtins.capsule, builtins.quad];
+    for (&e, &exp_h) in s.showcase_meshes.iter().zip(expected_handles.iter()) {
+        assert_eq!(w.mesh_renderers().get(e).unwrap().mesh, exp_h);
+    }
+}
+
+
+#[test]
+fn cornell_box_vxgi_enclosure_uses_pure_boxes_matte_materials_inside_vxgi_and_no_overlap() {
+    use pbrviz::ecs::World;
+    use pbrviz::engine::spawn_scene;
+    use pbrviz::physics::ConvexShape;
+    use pbrviz::scheduler::{BatchPool, Scheduler, TickContext};
+
+    let pool = BatchPool::new();
+    let sched = Scheduler::engine_default();
+    let mut ctx = TickContext::new(pool.num_workers());
+    let mut w = World::default();
+    let s = spawn_scene(&mut w);
+    w.tick(0.0, &pool, &sched, &mut ctx);
+
+    let builtins = w.meshes.builtins;
+    assert_eq!(w.names().get(s.cornell_box), Some("Cornell Box"));
+    assert_eq!(s.cornell_box_parts.len(), 8);
+
+    // VXGI default half-extent around origin (voxel_world_extent = 12.0 -> [-6, +6]^3)
+    let gi_half = w.gi().get(s.gi).unwrap().voxel_world_extent * 0.5;
+
+    // Inspector Canvas world AABB
+    let cd = w.canvases().dense_of(s.inspector_canvas).unwrap();
+    let td = w.transforms().dense_of(s.inspector_canvas).unwrap();
+    let wm = w.transforms().world_mat[td];
+    let half_w = (w.canvases().width_px[cd] / w.canvases().pixels_per_unit[cd]) * 0.5;
+    let half_h = (w.canvases().height_px[cd] / w.canvases().pixels_per_unit[cd]) * 0.5;
+    let mut c_min = Vec3::splat(f32::INFINITY);
+    let mut c_max = Vec3::splat(f32::NEG_INFINITY);
+    for sx in [-1.0f32, 1.0] {
+        for sy in [-1.0f32, 1.0] {
+            for sz in [-0.15f32, 0.15] {
+                let p = wm.transform_point3(Vec3::new(sx * half_w, sy * half_h, sz));
+                c_min = c_min.min(p);
+                c_max = c_max.max(p);
+            }
+        }
+    }
+
+    let mut has_emissive_light = false;
+    let mut has_red_wall = false;
+    let mut has_green_wall = false;
+
+    for &part in &s.cornell_box_parts {
+        // Parented cleanly under Cornell Box root
+        assert_eq!(w.parent_of(part), Some(s.cornell_box));
+        // Pure sharp Box procedural mesh + exact matching BoxCollider
+        assert_eq!(w.mesh_renderers().get(part).unwrap().mesh, builtins.unit_box);
+        let bc = w.box_colliders().get(part).expect("Cornell part has BoxCollider");
+        assert_eq!(bc.half_extents, [0.5, 0.5, 0.5]);
+        // Matte material (roughness >= 0.85, metallic == 0.0) so SSR never dominates VXGI
+        let mat = w.materials().get(part).expect("Cornell part has PbrMaterial");
+        assert!(mat.roughness >= 0.85, "Cornell part {:?} roughness {} < 0.85", w.names().get(part), mat.roughness);
+        assert!(mat.metallic.abs() < 1e-4, "Cornell part {:?} metallic must be 0", w.names().get(part));
+        if mat.emissive[0] > 4.0 && mat.emissive[1] > 4.0 && mat.emissive[2] > 4.0 {
+            has_emissive_light = true;
+        }
+        if mat.base_color[0] > 0.4 && mat.base_color[1] < 0.05 && mat.base_color[2] < 0.05 {
+            has_red_wall = true;
+        }
+        if mat.base_color[1] > 0.3 && mat.base_color[0] < 0.05 && mat.base_color[2] < 0.05 {
+            has_green_wall = true;
+        }
+
+        // Compute world AABB from world_mat and verify strictly inside VXGI voxel bounds [-6, +6]^3
+        let ptd = w.transforms().dense_of(part).unwrap();
+        let pwm = w.transforms().world_mat[ptd];
+        let (scale, rot, pos) = pwm.to_scale_rotation_translation();
+        let aabb = ConvexShape::from_box(&bc, pos, rot, scale).world_aabb();
+        assert!(
+            aabb.min.x >= -gi_half && aabb.max.x <= gi_half
+                && aabb.min.y >= -gi_half && aabb.max.y <= gi_half
+                && aabb.min.z >= -gi_half && aabb.max.z <= gi_half,
+            "Cornell part {:?} ({:?}..{:?}) outside VXGI bounds [-{gi_half}, +{gi_half}]^3",
+            w.names().get(part), aabb.min, aabb.max
+        );
+
+        // Zero overlap with Inspector Canvas
+        let insp_overlap = aabb.min.x <= c_max.x && aabb.max.x >= c_min.x
+            && aabb.min.y <= c_max.y && aabb.max.y >= c_min.y
+            && aabb.min.z <= c_max.z && aabb.max.z >= c_min.z;
+        assert!(!insp_overlap, "Cornell part {:?} overlaps Inspector", w.names().get(part));
+
+        // Zero overlap with any parkour block
+        for &pk in &s.parkour_blocks {
+            let ptf = w.transforms().get(pk).unwrap();
+            let pbc = w.box_colliders().get(pk).unwrap();
+            let paabb = ConvexShape::from_box(&pbc, Vec3::from(ptf.pos), ptf.rot, Vec3::from(ptf.scale)).world_aabb();
+            let pk_overlap = aabb.min.x <= paabb.max.x && aabb.max.x >= paabb.min.x
+                && aabb.min.y <= paabb.max.y && aabb.max.y >= paabb.min.y
+                && aabb.min.z <= paabb.max.z && aabb.max.z >= paabb.min.z;
+            assert!(!pk_overlap, "Cornell part {:?} overlaps parkour block {:?}", w.names().get(part), w.names().get(pk));
+        }
+    }
+
+    assert!(has_emissive_light, "Cornell Box must have bright emissive ceiling light");
+    assert!(has_red_wall, "Cornell Box must have matte red left wall");
+    assert!(has_green_wall, "Cornell Box must have matte green right wall");
 }

@@ -1,14 +1,49 @@
 //! wgpu device core, swapchain surface state, and multi-pass PBR + GI renderer.
 
 use super::uniforms::*;
-use crate::engine::{InstanceData, RenderSnapshot};
+use crate::engine::{InstanceData, MeshDrawBatch, RenderSnapshot};
 use crate::font_sdf::generate_sdf_atlas;
-use crate::mesh::{self, MorphVertex as Vertex};
+use crate::mesh::{MeshTableSnapshot, MorphVertex as Vertex};
 use crate::render_graph::{build_engine_frame_graph, CompiledGraph, FramePassKey};
 use crate::tap_queue::Ray;
 use crate::ui::UiInstance;
 use glam::{Mat4, Vec3};
 use std::time::Instant;
+
+struct GpuMeshEntry {
+    generation: u32,
+    revision: u64,
+    gpu: GpuMesh,
+}
+
+fn sync_gpu_meshes(device: &wgpu::Device, table: &MeshTableSnapshot, cache: &mut Vec<Option<GpuMeshEntry>>) {
+    if cache.len() < table.slots.len() {
+        cache.resize_with(table.slots.len(), || None);
+    }
+    for (idx, slot) in table.slots.iter().enumerate() {
+        match slot {
+            Some(s) => {
+                let needs_upload = match &cache[idx] {
+                    Some(e) => e.generation != s.generation || e.revision != s.revision,
+                    None => true,
+                };
+                if needs_upload {
+                    cache[idx] = Some(GpuMeshEntry {
+                        generation: s.generation,
+                        revision: s.revision,
+                        gpu: upload(device, &s.data),
+                    });
+                }
+            }
+            None => {
+                cache[idx] = None;
+            }
+        }
+    }
+    for entry in cache.iter_mut().skip(table.slots.len()) {
+        *entry = None;
+    }
+}
 
 pub struct Core {
     pub adapter: wgpu::Adapter,
@@ -54,8 +89,9 @@ pub struct Core {
     tonemap_layout: wgpu::BindGroupLayout,
     tonemap_pipe: Option<wgpu::RenderPipeline>,
     pipe_format: Option<wgpu::TextureFormat>,
-    // Scene geometry & instance buffers
-    cube: GpuMesh,
+    // Dynamic GPU mesh table keyed by MeshHandle slot + (generation, revision)
+    gpu_meshes: Vec<Option<GpuMeshEntry>>,
+    last_mesh_table_rev: u64,
     instances: wgpu::Buffer,
     instance_capacity: usize,
     ui_instances: wgpu::Buffer,
@@ -637,7 +673,7 @@ impl Renderer {
         });
 
         // ---- 6. Geometry & Instance Buffers ----
-        let cube = upload(&device, &mesh::morph_mesh());
+        let gpu_meshes: Vec<Option<GpuMeshEntry>> = Vec::with_capacity(16);
         let frame_graph = build_engine_frame_graph(1, 1, true).expect("default frame graph compiles");
         let ui_instance_capacity = 256usize;
         let ui_instances = device.create_buffer(&wgpu::BufferDescriptor {
@@ -693,7 +729,8 @@ impl Renderer {
             tonemap_layout,
             tonemap_pipe: None,
             pipe_format: None,
-            cube,
+            gpu_meshes,
+            last_mesh_table_rev: 0,
             instances,
             instance_capacity,
             ui_instances,
@@ -846,6 +883,10 @@ impl Renderer {
         core.queue.write_buffer(&core.ubuf, 0, bytemuck::bytes_of(&ud.uniforms));
 
         // ---- Upload mesh & UI instance buffers ----
+        if snap.mesh_table.revision != core.last_mesh_table_rev {
+            sync_gpu_meshes(&core.device, &snap.mesh_table, &mut core.gpu_meshes);
+            core.last_mesh_table_rev = snap.mesh_table.revision;
+        }
         let count = snap.instances.len();
         if count > core.instance_capacity {
             core.instance_capacity = count.next_power_of_two();
@@ -889,7 +930,7 @@ impl Renderer {
         let ping = core.voxel_ping;
         if gi_enabled {
             core.scratch_meshes.clear();
-            for inst in &snap.instances {
+            for (idx, inst) in snap.instances.iter().enumerate() {
                 let m = Mat4::from_cols_array_2d(&inst.model);
                 let sx = m.x_axis.truncate().length().max(0.02);
                 let sy = m.y_axis.truncate().length().max(0.02);
@@ -900,7 +941,15 @@ impl Renderer {
                     let v = Vec3::new(rot_cols[c][0], rot_cols[c][1], rot_cols[c][2]).normalize_or_zero();
                     rot_cols[c] = [v.x, v.y, v.z, scales[c]];
                 }
-                rot_cols[3] = [sx, inst.morph, 0.0, 1.0];
+                let is_chamfer = snap
+                    .instance_meshes
+                    .get(idx)
+                    .and_then(|h| snap.mesh_table.slots.get(h.slot()))
+                    .and_then(|s| s.as_ref())
+                    .map(|s| s.is_chamfer)
+                    .unwrap_or(false);
+                let voxel_morph = if is_chamfer { inst.morph } else { -1.0 };
+                rot_cols[3] = [sx, voxel_morph, 0.0, 1.0];
                 core.scratch_meshes.push(VoxelMesh {
                     inv_model: m.inverse().to_cols_array_2d(),
                     model_rot: rot_cols,
@@ -992,6 +1041,7 @@ impl Renderer {
             fw: u32,
             fh: u32,
             count: usize,
+            draw_batches: &'a [MeshDrawBatch],
             ui_count: usize,
             ping: usize,
         }
@@ -1002,6 +1052,7 @@ impl Renderer {
             fw,
             fh,
             count,
+            draw_batches: &snap.draw_batches,
             ui_count,
             ping,
         };
@@ -1028,11 +1079,21 @@ impl Renderer {
                 rp.set_bind_group(0, &core.fwd_bind, &[]);
                 rp.set_pipeline(&core.sky_pipe);
                 rp.draw(0..3, 0..1);
-                if ctx.count > 0 {
+                if ctx.count > 0 && !ctx.draw_batches.is_empty() {
                     rp.set_pipeline(&core.pbr_pipe);
-                    rp.set_vertex_buffer(0, core.cube.vb.slice(..));
-                    rp.set_index_buffer(core.cube.ib.slice(..), wgpu::IndexFormat::Uint32);
-                    rp.draw_indexed(0..core.cube.count, 0, 0..ctx.count as u32);
+                    for batch in ctx.draw_batches {
+                        if let Some(Some(entry)) = core.gpu_meshes.get(batch.mesh.slot()) {
+                            if entry.generation == batch.mesh.generation && entry.gpu.count > 0 {
+                                rp.set_vertex_buffer(0, entry.gpu.vb.slice(..));
+                                rp.set_index_buffer(entry.gpu.ib.slice(..), wgpu::IndexFormat::Uint32);
+                                rp.draw_indexed(
+                                    0..entry.gpu.count,
+                                    0,
+                                    batch.first_instance..(batch.first_instance + batch.instance_count),
+                                );
+                            }
+                        }
+                    }
                 }
                 if ctx.ui_count > 0 {
                     rp.set_pipeline(&core.ui_pipe);

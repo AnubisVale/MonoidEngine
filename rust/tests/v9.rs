@@ -91,7 +91,7 @@ fn static_field_reflection_read_write_all_components() {
     assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.spinner));
     assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.button));
     assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.parenting));
-    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.renderable));
+    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.mesh_renderer));
 }
 
 #[test]

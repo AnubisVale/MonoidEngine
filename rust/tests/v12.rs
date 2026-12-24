@@ -40,7 +40,7 @@ fn six_diverse_pbr_and_emissive_test_objects_spawn_on_floor_and_in_inspector() {
 
     // All 9 renderable meshes (Main Cube + Child Cube + Floor + 6 test objects) reach the GPU snapshot
     let sn = snap(&w);
-    assert_eq!(sn.instances.len(), 11);
+    assert_eq!(sn.instances.len(), 43);
     // Live-edit Emissive Beacon via Inspector reflection
     assert!(apply_field_edit(
         &mut w,

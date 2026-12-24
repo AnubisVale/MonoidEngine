@@ -131,7 +131,7 @@ fn floor_entity_is_10x10_named_editable_and_in_snapshot() {
     let s = spawn_scene(&mut w);
     assert_eq!(w.names().get(s.floor), Some("Floor"));
     let t = w.transforms().get(s.floor).expect("Floor has Transform");
-    let expected_scale = pbrviz::engine::FLOOR_HALF_EXTENT_M / pbrviz::mesh::CUBE_HALF;
+    let expected_scale = pbrviz::engine::FLOOR_SIZE_M;
     assert!(close(t.scale.x, expected_scale) && close(t.scale.z, expected_scale));
     assert!(t.pos.y < -1.0);
     assert!(w.renderables().dense_of(s.floor).is_some());
@@ -144,7 +144,7 @@ fn floor_entity_is_10x10_named_editable_and_in_snapshot() {
     assert!(close(w.materials().get(s.floor).unwrap().roughness, 0.20));
     // Propagates to snapshot (Main Cube + Child Cube + Floor = 3)
     let sn = snap(&w);
-    assert_eq!(sn.instances.len(), 11);
+    assert_eq!(sn.instances.len(), 43);
     assert!(sn.instances.iter().any(|i| close(i.material.params[0], 0.20)));
     // Cleaned up on despawn
     assert!(w.despawn(s.floor));

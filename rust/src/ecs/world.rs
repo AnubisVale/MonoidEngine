@@ -7,11 +7,12 @@ use super::entity::{Entity, EntityPool};
 use super::hierarchy::{AncestorsIter, ChildrenIter, HierarchyError, ParentingStore};
 use super::registry::{ComponentId, ComponentMask, ComponentMaskIter, ComponentRegistry, ErasedStore};
 use super::stores::{
-    Button, ButtonStore, CharacterController, CharacterControllerStore, RenderableStore, Spinner,
+    Button, ButtonStore, CharacterController, CharacterControllerStore, MeshRenderer, MeshRendererStore, Spinner,
     SpinnerStore, Transform, TransformStore, UserInputStore,
 };
 use crate::inspector::{InspectorState, NameStore};
 use crate::locomotion::{LocomotionController, LocomotionControllerStore};
+use crate::mesh::MeshAssets;
 use crate::physics::{
     BoxCollider, BoxColliderStore, CapsuleCollider, CapsuleColliderStore, PhysicsScratch,
     SphereCollider, SphereColliderStore,
@@ -36,7 +37,7 @@ pub struct BuiltinIds {
     pub button: ComponentId,
     pub user_input: ComponentId,
     pub character_controller: ComponentId,
-    pub renderable: ComponentId,
+    pub mesh_renderer: ComponentId,
     pub parenting: ComponentId,
     pub canvas: ComponentId,
     pub rect_transform: ComponentId,
@@ -66,7 +67,7 @@ impl BuiltinIds {
         button: ComponentId(2),
         user_input: ComponentId(3),
         character_controller: ComponentId(4),
-        renderable: ComponentId(5),
+        mesh_renderer: ComponentId(5),
         parenting: ComponentId(6),
         canvas: ComponentId(7),
         rect_transform: ComponentId(8),
@@ -115,6 +116,7 @@ pub struct World {
     pub registry: ComponentRegistry,
     pub builtins: BuiltinIds,
     entity_masks: Vec<ComponentMask>,
+    pub meshes: MeshAssets,
     pub physics_scratch: PhysicsScratch,
     pub main_cube: Entity,
     pub key_light: Entity,
@@ -134,7 +136,7 @@ impl Default for World {
             button: registry.register(ButtonStore::default()),
             user_input: registry.register(UserInputStore::default()),
             character_controller: registry.register(CharacterControllerStore::default()),
-            renderable: registry.register(RenderableStore::default()),
+            mesh_renderer: registry.register(MeshRendererStore::default()),
             parenting: registry.register(ParentingStore::default()),
             canvas: registry.register(CanvasStore::default()),
             rect_transform: registry.register(RectTransformStore::default()),
@@ -161,6 +163,7 @@ impl Default for World {
             registry,
             builtins,
             entity_masks: Vec::new(),
+            meshes: MeshAssets::new(),
             physics_scratch: PhysicsScratch::default(),
             main_cube: Entity::INVALID,
             key_light: Entity::INVALID,
@@ -301,8 +304,12 @@ impl World {
     #[inline] pub fn inputs_mut(&mut self) -> &mut UserInputStore { self.registry.get_as_mut(self.builtins.user_input) }
     #[inline] pub fn controllers(&self) -> &CharacterControllerStore { self.registry.get_as(self.builtins.character_controller) }
     #[inline] pub fn controllers_mut(&mut self) -> &mut CharacterControllerStore { self.registry.get_as_mut(self.builtins.character_controller) }
-    #[inline] pub fn renderables(&self) -> &RenderableStore { self.registry.get_as(self.builtins.renderable) }
-    #[inline] pub fn renderables_mut(&mut self) -> &mut RenderableStore { self.registry.get_as_mut(self.builtins.renderable) }
+    #[inline] pub fn meshes(&self) -> &MeshAssets { &self.meshes }
+    #[inline] pub fn meshes_mut(&mut self) -> &mut MeshAssets { &mut self.meshes }
+    #[inline] pub fn mesh_renderers(&self) -> &MeshRendererStore { self.registry.get_as(self.builtins.mesh_renderer) }
+    #[inline] pub fn mesh_renderers_mut(&mut self) -> &mut MeshRendererStore { self.registry.get_as_mut(self.builtins.mesh_renderer) }
+    #[inline] pub fn renderables(&self) -> &MeshRendererStore { self.mesh_renderers() }
+    #[inline] pub fn renderables_mut(&mut self) -> &mut MeshRendererStore { self.mesh_renderers_mut() }
     #[inline] pub fn parenting(&self) -> &ParentingStore { self.registry.get_as(self.builtins.parenting) }
     #[inline] pub fn parenting_mut(&mut self) -> &mut ParentingStore { self.registry.get_as_mut(self.builtins.parenting) }
     #[inline] pub fn canvases(&self) -> &CanvasStore { self.registry.get_as(self.builtins.canvas) }
@@ -399,11 +406,7 @@ impl World {
             self.builtins.button,
         );
         bt.relink(t);
-        let (t, rn) = self.registry.split_2_mut::<TransformStore, RenderableStore>(
-            self.builtins.transform,
-            self.builtins.renderable,
-        );
-        rn.relink(t);
+
     }
 
     fn relink_controllers(&mut self) {
@@ -433,11 +436,7 @@ impl World {
             self.buttons_mut().transform_dense[d] = td;
         }
         self.relink_controllers();
-        let (ts, rn) = self.registry.split_2_mut::<TransformStore, RenderableStore>(
-            self.builtins.transform,
-            self.builtins.renderable,
-        );
-        rn.relink(ts);
+
         self.parenting_mut().dirty = true;
     }
 
@@ -463,14 +462,18 @@ impl World {
         self.mark_present(e, self.builtins.character_controller);
     }
 
-    pub fn insert_renderable(&mut self, e: Entity, mesh_id: u32) {
+    pub fn insert_mesh_renderer(&mut self, e: Entity, mr: MeshRenderer) {
         if !self.entities.is_alive(e) { return; }
-        let (t, rn) = self.registry.split_2_mut::<TransformStore, RenderableStore>(
-            self.builtins.transform,
-            self.builtins.renderable,
-        );
-        rn.insert(e, mesh_id, t);
-        self.mark_present(e, self.builtins.renderable);
+        self.mesh_renderers_mut().insert(e, mr);
+        self.mark_present(e, self.builtins.mesh_renderer);
+    }
+
+    pub fn insert_renderable(&mut self, e: Entity, mesh_slot: u32) {
+        let handle = self
+            .meshes
+            .handle_for_slot(mesh_slot)
+            .unwrap_or(self.meshes.builtins.unit_box);
+        self.insert_mesh_renderer(e, MeshRenderer::new(handle));
     }
 
     pub fn remove_user_input(&mut self, e: Entity) {
