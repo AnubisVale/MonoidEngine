@@ -93,6 +93,7 @@ pub enum ComponentKind {
     DirectionalLight = 10,
     Skybox = 11,
     Camera = 12,
+    GlobalIllumination = 13,
 }
 
 impl ComponentKind {
@@ -111,6 +112,7 @@ impl ComponentKind {
             10 => Some(Self::DirectionalLight),
             11 => Some(Self::Skybox),
             12 => Some(Self::Camera),
+            13 => Some(Self::GlobalIllumination),
             _ => None,
         }
     }
@@ -129,6 +131,7 @@ impl ComponentKind {
             Self::DirectionalLight => "DirectionalLight",
             Self::Skybox => "Skybox",
             Self::Camera => "Camera",
+            Self::GlobalIllumination => "GlobalIllumination",
         }
     }
 }
@@ -171,6 +174,11 @@ pub struct ComponentInspect {
 }
 
 
+pub const GI_FIELDS: [&str; 13] = [
+    "enabled", "vox_diff", "vox_spec", "vox_bounce", "vox_extent",
+    "gtao_int", "gtao_rad", "bent_nrm",
+    "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
+];
 pub const MAT_FIELDS: [&str; 12] = ["base.r", "base.g", "base.b", "hue", "metallic", "roughness", "clearcoat", "cc_rough", "ior", "emit.r", "emit.g", "emit.b"];
 pub const LIGHT_FIELDS: [&str; 4] = ["color.r", "color.g", "color.b", "intensity"];
 /// Skybox fields 1..39 (field 0 is the enabled flag).
@@ -250,6 +258,8 @@ pub fn field_meta(component: ComponentKind, field_idx: u8) -> Option<(&'static s
         (ComponentKind::Camera, 2) => Some(("far", FieldKind::Float, true)),
         (ComponentKind::Camera, 3) => Some(("exposure", FieldKind::Float, true)),
         (ComponentKind::Skybox, 0) => Some(("enabled", FieldKind::Int, true)),
+        (ComponentKind::GlobalIllumination, 0) => Some(("enabled", FieldKind::Int, true)),
+        (ComponentKind::GlobalIllumination, i) if (i as usize) < GI_FIELDS.len() => Some((GI_FIELDS[i as usize], FieldKind::Float, true)),
         (ComponentKind::Skybox, i) if (i as usize) < SKY_FIELDS.len() => Some((SKY_FIELDS[i as usize], FieldKind::Float, true)),
         _ => None,
     }
@@ -367,6 +377,25 @@ pub fn read_field_value(world: &World, id: FieldId) -> Option<FieldValue> {
             if id.field_idx == 0 { return Some(FieldValue::Int(k.enabled as i32)); }
             sky_get(k, id.field_idx).map(FieldValue::Float)
         }
+        ComponentKind::GlobalIllumination => {
+            let g = world.gi.get(e)?;
+            match id.field_idx {
+                0 => Some(FieldValue::Int(g.enabled as i32)),
+                1 => Some(FieldValue::Float(g.voxel_diffuse_intensity)),
+                2 => Some(FieldValue::Float(g.voxel_specular_intensity)),
+                3 => Some(FieldValue::Float(g.voxel_bounce_strength)),
+                4 => Some(FieldValue::Float(g.voxel_world_extent)),
+                5 => Some(FieldValue::Float(g.gtao_intensity)),
+                6 => Some(FieldValue::Float(g.gtao_radius)),
+                7 => Some(FieldValue::Float(g.bent_normal_strength)),
+                8 => Some(FieldValue::Float(g.ssr_intensity)),
+                9 => Some(FieldValue::Float(g.ssr_max_roughness)),
+                10 => Some(FieldValue::Float(g.ssr_thickness)),
+                11 => Some(FieldValue::Float(g.ssr_border_fade)),
+                12 => Some(FieldValue::Float(g.specular_occlusion_strength)),
+                _ => None,
+            }
+        }
         ComponentKind::Renderable | ComponentKind::UserInput => None,
     }
 }
@@ -406,6 +435,7 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
     if world.lights.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::DirectionalLight, 4); }
     if world.skyboxes.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Skybox, 40); }
     if world.cameras.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Camera, 4); }
+    if world.gi.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::GlobalIllumination, 13); }
     if world.renderables.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Renderable, 0); }
     if world.inputs.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::UserInput, 0); }
 
@@ -548,6 +578,27 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
             let d = match world.skyboxes.dense_of(e) { Some(d) => d, None => return false };
             if id.field_idx == 0 { world.skyboxes.data[d].enabled = as_i32 != 0; return true; }
             sky_set(&mut world.skyboxes.data[d], id.field_idx, as_f32)
+        }
+        ComponentKind::GlobalIllumination => {
+            let Some(mut g) = world.gi.get(e) else { return false };
+            match id.field_idx {
+                0 => g.enabled = as_i32 != 0,
+                1 => g.voxel_diffuse_intensity = as_f32.clamp(0.0, 8.0),
+                2 => g.voxel_specular_intensity = as_f32.clamp(0.0, 8.0),
+                3 => g.voxel_bounce_strength = as_f32.clamp(0.0, 0.85),
+                4 => g.voxel_world_extent = as_f32.clamp(2.0, 64.0),
+                5 => g.gtao_intensity = as_f32.clamp(0.0, 2.0),
+                6 => g.gtao_radius = as_f32.clamp(0.05, 4.0),
+                7 => g.bent_normal_strength = as_f32.clamp(0.0, 1.0),
+                8 => g.ssr_intensity = as_f32.clamp(0.0, 4.0),
+                9 => g.ssr_max_roughness = as_f32.clamp(0.05, 1.0),
+                10 => g.ssr_thickness = as_f32.clamp(0.01, 2.0),
+                11 => g.ssr_border_fade = as_f32.clamp(0.01, 0.45),
+                12 => g.specular_occlusion_strength = as_f32.clamp(0.0, 2.0),
+                _ => return false,
+            }
+            world.gi.insert(e, g);
+            true
         }
         ComponentKind::Parenting | ComponentKind::Renderable | ComponentKind::UserInput => false,
     }

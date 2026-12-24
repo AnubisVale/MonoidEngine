@@ -4,7 +4,7 @@ use crate::ecs::{Entity, World};
 use crate::input_state::InputBridge;
 use crate::triple_buffer::{Consumer, Producer, TripleBuffer};
 use crate::ecs::NONE;
-use crate::scene::{Camera, CameraSnapshot, DirectionalLight, LightSnapshot, MaterialGpu, PbrMaterial, Skybox, MAX_LIGHTS};
+use crate::scene::{Camera, CameraSnapshot, DirectionalLight, GlobalIllumination, LightSnapshot, MaterialGpu, PbrMaterial, Skybox, MAX_LIGHTS};
 use glam::Quat;
 use crate::scheduler::{BatchPool, Scheduler, TickContext};
 use crate::tap_queue::{tap_queue, Ray, TapConsumer, TapProducer};
@@ -44,6 +44,7 @@ pub struct RenderSnapshot {
     pub engine_tid: u64,
     pub camera: CameraSnapshot,
     pub skybox: Skybox,
+    pub gi: GlobalIllumination,
     pub lights: [LightSnapshot; MAX_LIGHTS],
     pub light_count: u32,
     pub ui_instances: Vec<UiInstance>,
@@ -54,7 +55,7 @@ impl Default for RenderSnapshot {
         RenderSnapshot {
             instances: Vec::with_capacity(64), tick_hz: 0.0, tick_count: 0, entity_count: 0, engine_tid: 0,
             camera: CameraSnapshot { pos: PLAYER_START, rot: Quat::IDENTITY, camera: Camera::default() },
-            skybox: Skybox::default(), lights: [LightSnapshot::default(); MAX_LIGHTS], light_count: 0, ui_instances: Vec::with_capacity(256), ui_hit_targets: Vec::with_capacity(16),
+            skybox: Skybox::default(), gi: GlobalIllumination::default(), lights: [LightSnapshot::default(); MAX_LIGHTS], light_count: 0, ui_instances: Vec::with_capacity(256), ui_hit_targets: Vec::with_capacity(16),
         }
     }
 }
@@ -134,6 +135,7 @@ pub struct SceneEntities {
     pub canvas: Entity,
     pub inspector_canvas: Entity,
     pub skybox: Entity,
+    pub gi: Entity,
     pub key_light: Entity,
     pub fill_light: Entity,
     pub rim_light: Entity,
@@ -179,6 +181,12 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_transform(skybox, Transform::default());
     world.skyboxes.insert(skybox, Skybox::default());
     world.skybox = skybox;
+    // Global Illumination: 4-part hybrid diffuse + specular GI settings.
+    let gi = world.spawn();
+    world.insert_name(gi, "Global Illumination");
+    world.insert_transform(gi, Transform::default());
+    world.gi.insert(gi, GlobalIllumination::default());
+    world.gi_entity = gi;
     // Directional lights. Direction TO the light = the entity's local +Z axis (rotate it in the Inspector).
     let spawn_light = |world: &mut World, name: &str, dir: Vec3, color: [f32; 3], intensity: f32| {
         let e = world.spawn();
@@ -194,7 +202,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     let rim_light = spawn_light(world, "Rim Light", Vec3::new(-0.4277464, -0.0416542, -0.9029385), [0.8, 0.85, 1.0], 0.6);
     let (canvas, sliders, buttons) = spawn_material_editor_canvas(world);
     let inspector_canvas = spawn_inspector_canvas(world, cube, canvas);
-    SceneEntities { main_cube: cube, child_cube: child, player, canvas, inspector_canvas, sliders, buttons, skybox, key_light, fill_light, rim_light }
+    SceneEntities { main_cube: cube, child_cube: child, player, canvas, inspector_canvas, sliders, buttons, skybox, gi, key_light, fill_light, rim_light }
 }
 
 /// Build the floating in-world PBR + emission Material Editor Canvas beside the cubes.
@@ -532,6 +540,8 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
     // Skybox: the "Skybox" entity if alive, else the first Skybox component, else defaults.
     slot.skybox = world.skyboxes.dense_of(world.skybox).map(|d| world.skyboxes.data[d])
         .or_else(|| world.skyboxes.data.first().copied()).unwrap_or_default();
+    slot.gi = world.gi.dense_of(world.gi_entity).map(|d| world.gi.data[d])
+        .or_else(|| world.gi.data.first().copied()).unwrap_or_default();
     // Directional lights in dense order (direction = the light's local +Z axis).
     let mut n = 0usize;
     for d in 0..world.lights.len() {

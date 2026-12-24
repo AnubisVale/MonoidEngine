@@ -352,3 +352,73 @@ pub fn linear_rgb_to_hue(c: [f32; 3]) -> f32 {
         else { 60.0 * ((s[0] - s[1]) / d + 4.0) };
     (h + 360.0) % 360.0
 }
+
+
+// ------------------------------------------------------------------ GlobalIllumination (v11)
+
+/// 4-part hybrid diffuse + specular GI component (GTAO + 5-cone VXGI diffuse + Hi-Z SSR + 1-cone VXGI specular).
+/// Every tunable GI parameter lives here in the ECS — zero hidden hardcoded GI switches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlobalIllumination {
+    pub enabled: bool,
+    pub voxel_diffuse_intensity: f32,
+    pub voxel_specular_intensity: f32,
+    pub voxel_bounce_strength: f32,
+    pub voxel_world_extent: f32,
+    pub gtao_intensity: f32,
+    pub gtao_radius: f32,
+    pub bent_normal_strength: f32,
+    pub ssr_intensity: f32,
+    pub ssr_max_roughness: f32,
+    pub ssr_thickness: f32,
+    pub ssr_border_fade: f32,
+    pub specular_occlusion_strength: f32,
+}
+impl Default for GlobalIllumination {
+    fn default() -> Self {
+        // Default extent 12.0 over 64^3 -> voxel_size = 0.1875; gtao_radius = 0.34 (~1.8 * voxel_size).
+        GlobalIllumination {
+            enabled: true,
+            voxel_diffuse_intensity: 1.0,
+            voxel_specular_intensity: 1.0,
+            voxel_bounce_strength: 0.45,
+            voxel_world_extent: 12.0,
+            gtao_intensity: 1.0,
+            gtao_radius: 0.34,
+            bent_normal_strength: 0.75,
+            ssr_intensity: 1.0,
+            ssr_max_roughness: 0.45,
+            ssr_thickness: 0.15,
+            ssr_border_fade: 0.10,
+            specular_occlusion_strength: 1.0,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct GlobalIlluminationStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub data: Vec<GlobalIllumination>,
+}
+impl GlobalIlluminationStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn get(&self, e: Entity) -> Option<GlobalIllumination> { self.dense_of(e).map(|d| self.data[d]) }
+    pub fn insert(&mut self, e: Entity, g: GlobalIllumination) {
+        if let Some(d) = self.dense_of(e) { self.data[d] = g; return; }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.data.push(g);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.data.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}

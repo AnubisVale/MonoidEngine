@@ -1,0 +1,215 @@
+// v11 Final Bilateral Upsample + PBR Energy-Conserving Composite + ACES Tone-Map.
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    view_mat: mat4x4<f32>,
+    proj_mat: mat4x4<f32>,
+    cam_pos: vec4<f32>,        // xyz camera position, w = time (s)
+    cam_fwd: vec4<f32>,        // xyz camera forward, w = aspect (w/h)
+    cam_params: vec4<f32>,     // x = exposure, y = tan(fov_y / 2), z = near, w = output_is_srgb
+    screen_params: vec4<f32>,  // x = full_w, y = full_h, z = half_w, w = half_h
+    light_count: vec4<f32>,    // x = n_lights (0..4), y = hiz_mips, z = far, w = frame_idx
+    lights_dir: array<vec4<f32>, 4>, // xyz direction TO light, w = intensity
+    lights_col: array<vec4<f32>, 4>, // rgb linear color
+    sky_zenith: vec4<f32>,     // rgb, w = skybox enabled
+    sky_horizon: vec4<f32>,
+    sky_ground: vec4<f32>,
+    sky_nadir: vec4<f32>,
+    sky_horizon_band: vec4<f32>,
+    sky_top: vec4<f32>,        // rgb, w = intensity
+    sky_key: vec4<f32>,        // rgb, w = intensity
+    sky_rim: vec4<f32>,        // rgb, w = intensity
+    sky_strip: vec4<f32>,      // rgb, w = intensity
+    sky_floor: vec4<f32>,      // rgb, w = intensity
+    sky_params: vec4<f32>,     // x = sky intensity, y = IBL intensity, z = floor darkening, w = key sharpness
+    gi_params0: vec4<f32>,     // x = enabled, y = voxel_diffuse_intensity, z = voxel_specular_intensity, w = voxel_bounce_strength
+    gi_params1: vec4<f32>,     // x = voxel_world_extent, y = gtao_intensity, z = gtao_radius, w = bent_normal_strength
+    gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
+    gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var t_direct_hdr: texture_2d<f32>;
+@group(0) @binding(2) var t_normal_rough: texture_2d<f32>;
+@group(0) @binding(3) var t_albedo_metal: texture_2d<f32>;
+@group(0) @binding(4) var t_coat_ior: texture_2d<f32>;
+@group(0) @binding(5) var t_hiz: texture_2d<f32>;
+@group(0) @binding(6) var t_gi_diffuse: texture_2d<f32>;
+@group(0) @binding(7) var t_gi_specular: texture_2d<f32>;
+
+fn softbox(d: vec3<f32>, c: vec3<f32>, sharp: f32, blur: f32) -> f32 {
+    let cd = clamp(dot(d, normalize(c)), -1.0, 1.0);
+    let ang = acos(cd);
+    let w = sharp + blur;
+    return 1.0 - smoothstep(sharp * 0.35, w, ang);
+}
+
+fn studio_env(dir_in: vec3<f32>, rough: f32) -> vec3<f32> {
+    let d = normalize(dir_in);
+    let blur = rough * rough * 1.4;
+    let y = d.y;
+    let sky = mix(u.sky_horizon.rgb, u.sky_zenith.rgb, smoothstep(0.0, 1.0, y));
+    let ground = mix(u.sky_ground.rgb, u.sky_nadir.rgb, smoothstep(0.0, 1.0, -y));
+    var col = mix(ground, sky, smoothstep(-0.08 - blur * 0.3, 0.08 + blur * 0.3, y));
+    col = col + u.sky_horizon_band.rgb * exp(-y * y * (18.0 / (1.0 + blur * 6.0)));
+    let top = softbox(d, vec3<f32>(0.0, 1.0, 0.0), 0.55, blur);
+    col = col + u.sky_top.rgb * top * u.sky_top.w / (1.0 + blur * 3.0);
+    let key = softbox(d, vec3<f32>(-0.6, 0.45, 0.7), max(u.sky_params.w, 0.01), blur);
+    col = col + u.sky_key.rgb * key * u.sky_key.w / (1.0 + blur * 4.0);
+    let rim = softbox(d, vec3<f32>(0.75, 0.25, -0.6), 0.22, blur);
+    col = col + u.sky_rim.rgb * rim * u.sky_rim.w / (1.0 + blur * 4.0);
+    let strip_dir = normalize(vec3<f32>(-0.95, 0.1, -0.2));
+    let sd = dot(d, strip_dir);
+    let horiz = length(d - strip_dir * sd);
+    let strip = (1.0 - smoothstep(0.05 + blur * 0.5, 0.16 + blur * 0.8, horiz)) * smoothstep(-0.6, -0.2, d.y) * (1.0 - smoothstep(0.5, 0.85, d.y));
+    col = col + u.sky_strip.rgb * strip * u.sky_strip.w / (1.0 + blur * 5.0);
+    let fl = softbox(d, vec3<f32>(0.2, -1.0, 0.4), 0.5, blur);
+    col = col + u.sky_floor.rgb * fl * u.sky_floor.w / (1.0 + blur * 2.0);
+    return col;
+}
+
+fn irradiance(n: vec3<f32>) -> vec3<f32> {
+    return studio_env(n, 1.0) * 0.55;
+}
+
+fn F_Schlick3(f0: vec3<f32>, VoH: f32) -> vec3<f32> {
+    let f = pow(clamp(1.0 - VoH, 0.0, 1.0), 5.0);
+    return f0 + (vec3<f32>(1.0) - f0) * f;
+}
+fn F_Schlick1(f0: f32, VoH: f32) -> f32 {
+    let f = pow(clamp(1.0 - VoH, 0.0, 1.0), 5.0);
+    return f0 + (1.0 - f0) * f;
+}
+fn env_brdf(f0: vec3<f32>, rough: f32, NoV: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = rough * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * NoV)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + vec3<f32>(ab.y);
+}
+fn env_brdf_scalar(f0: f32, rough: f32, NoV: f32) -> f32 {
+    return env_brdf(vec3<f32>(f0), rough, NoV).x;
+}
+
+fn reconstruct_world_pos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    let hp = u.inv_view_proj * ndc;
+    return hp.xyz / max(abs(hp.w), 1e-6);
+}
+
+struct FsqOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fsq(@builtin(vertex_index) vi: u32) -> FsqOut {
+    var o: FsqOut;
+    let x = f32(i32(vi & 1u) * 4 - 1);
+    let y = f32(i32(vi & 2u) * 2 - 1);
+    o.clip = vec4<f32>(x, y, 0.0, 1.0);
+    o.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    return o;
+}
+
+// Pass A: Depth + normal 2x2 bilateral upsample of half-res GI + single BRDF application -> lit_hdr
+@fragment
+fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
+    let full_dims = vec2<i32>(i32(u.screen_params.x + 0.5), i32(u.screen_params.y + 0.5));
+    let xy = clamp(vec2<i32>(i.clip.xy), vec2<i32>(0), full_dims - vec2<i32>(1));
+    let direct = textureLoad(t_direct_hdr, xy, 0).rgb;
+    let coat_ior = textureLoad(t_coat_ior, xy, 0);
+
+    // Skybox / background pixel: pass through directly
+    if (coat_ior.a < 0.5) {
+        return vec4<f32>(direct, 1.0);
+    }
+
+    let depth = textureLoad(t_hiz, xy, 0).r;
+    let nr = textureLoad(t_normal_rough, xy, 0);
+    let am = textureLoad(t_albedo_metal, xy, 0);
+    let N = normalize(nr.xyz);
+    let rough = clamp(nr.w, 0.04, 1.0);
+    let albedo = am.rgb;
+    let metallic = clamp(am.a, 0.0, 1.0);
+    let cc = coat_ior.x;
+    let cc_rough = clamp(coat_ior.y, 0.04, 1.0);
+    let ior = 1.0 + coat_ior.z * 1.5;
+
+    // 2x2 depth + normal bilateral upsample from half-res GI buffers
+    let half_dims = vec2<i32>(i32(u.screen_params.z + 0.5), i32(u.screen_params.w + 0.5));
+    let hf = vec2<f32>(xy) * 0.5 - vec2<f32>(0.25);
+    let h0 = vec2<i32>(floor(hf));
+    let f = clamp(hf - vec2<f32>(h0), vec2<f32>(0.0), vec2<f32>(1.0));
+
+    var diff_acc = vec4<f32>(0.0);
+    var spec_acc = vec3<f32>(0.0);
+    var w_sum = 0.0;
+
+    for (var dy = 0; dy < 2; dy = dy + 1) {
+        for (var dx = 0; dx < 2; dx = dx + 1) {
+            let hc = clamp(h0 + vec2<i32>(dx, dy), vec2<i32>(0), half_dims - vec2<i32>(1));
+            let f_xy = min(hc * 2, full_dims - vec2<i32>(1));
+            let hd = textureLoad(t_hiz, f_xy, 0).r;
+            let hn_raw = textureLoad(t_normal_rough, f_xy, 0).xyz;
+            let hn_len = length(hn_raw);
+            let hn = select(N, hn_raw / max(hn_len, 1e-5), hn_len > 0.1);
+            let bil_x = select(1.0 - f.x, f.x, dx == 1);
+            let bil_y = select(1.0 - f.y, f.y, dy == 1);
+            let w_depth = exp(-abs(depth - hd) * 80.0);
+            let w_norm = pow(max(dot(N, hn), 0.0), 8.0);
+            let w = bil_x * bil_y * w_depth * w_norm + 1e-5;
+            diff_acc = diff_acc + textureLoad(t_gi_diffuse, hc, 0) * w;
+            spec_acc = spec_acc + textureLoad(t_gi_specular, hc, 0).rgb * w;
+            w_sum = w_sum + w;
+        }
+    }
+    let gi_diff = diff_acc.rgb / w_sum;
+    let ao = clamp(diff_acc.a / w_sum, 0.0, 1.0);
+    let gi_spec = spec_acc / w_sum;
+
+    // Apply split-sum Fresnel/BRDF ONCE at full resolution for exact energy conservation
+    let P = reconstruct_world_pos(i.uv, depth);
+    let V = normalize(u.cam_pos.xyz - P);
+    let NoV = clamp(dot(N, V), 1e-4, 1.0);
+    let fd = (ior - 1.0) / (ior + 1.0);
+    let F0 = mix(vec3<f32>(fd * fd), albedo, metallic);
+    let kD = (vec3<f32>(1.0) - F_Schlick3(F0, NoV)) * (1.0 - metallic);
+
+    var indirect = gi_diff * albedo * kD + gi_spec * env_brdf(F0, rough, NoV);
+    if (cc > 0.001) {
+        let R = reflect(-V, N);
+        let Fc = F_Schlick1(0.04, NoV) * cc;
+        let coat_occ = clamp(pow(NoV + ao, exp2(-16.0 * cc_rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
+        let coat_ibl = studio_env(R, cc_rough) * env_brdf_scalar(0.04, cc_rough, NoV) * u.sky_params.y * coat_occ;
+        indirect = indirect * (1.0 - Fc) + coat_ibl * cc;
+    }
+
+    return vec4<f32>(direct + indirect, 1.0);
+}
+
+// Pass B: ACES Filmic Tone-Map + optional sRGB encode to swapchain
+@group(0) @binding(1) var t_lit_hdr: texture_2d<f32>;
+
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs_tonemap(i: FsqOut) -> @location(0) vec4<f32> {
+    let full_dims = vec2<i32>(i32(u.screen_params.x + 0.5), i32(u.screen_params.y + 0.5));
+    let xy = clamp(vec2<i32>(i.clip.xy), vec2<i32>(0), full_dims - vec2<i32>(1));
+    let hdr = textureLoad(t_lit_hdr, xy, 0).rgb;
+    var c = aces(hdr * u.cam_params.x);
+    if (u.cam_params.w < 0.5) {
+        c = linear_to_srgb(c);
+    }
+    return vec4<f32>(c, 1.0);
+}

@@ -342,9 +342,11 @@ pub struct World {
     pub lights: crate::scene::DirectionalLightStore,
     pub skyboxes: crate::scene::SkyboxStore,
     pub cameras: crate::scene::CameraStore,
+    pub gi: crate::scene::GlobalIlluminationStore,
     pub main_cube: Entity,
     pub key_light: Entity,
     pub skybox: Entity,
+    pub gi_entity: Entity,
     pub ui_pointer: UiPointerState,
     pub names: NameStore,
     pub inspector: InspectorState,
@@ -374,6 +376,7 @@ impl World {
         self.lights.remove(e);
         self.skyboxes.remove(e);
         self.cameras.remove(e);
+        self.gi.remove(e);
         if had_t { self.spinners.relink(&self.transforms); self.buttons.relink(&self.transforms); self.renderables.relink(&self.transforms); }
         if had_t || had_i { self.controllers.relink(&self.transforms, &self.inputs); }
         true
@@ -656,8 +659,8 @@ impl Default for World {
             canvases: CanvasStore::default(), rects: RectTransformStore::default(),
             ui_images: UIImageStore::default(), ui_texts: UITextStore::default(),
             ui_sliders: UISliderStore::default(), ui_buttons: UIButtonStore::default(),
-            materials: Default::default(), lights: Default::default(), skyboxes: Default::default(), cameras: Default::default(),
-            main_cube: Entity::INVALID, key_light: Entity::INVALID, skybox: Entity::INVALID,
+            materials: Default::default(), lights: Default::default(), skyboxes: Default::default(), cameras: Default::default(), gi: Default::default(),
+            main_cube: Entity::INVALID, key_light: Entity::INVALID, skybox: Entity::INVALID, gi_entity: Entity::INVALID,
             ui_pointer: UiPointerState::default(),
             names: NameStore::default(), inspector: InspectorState::default(),
             player: Entity::INVALID,
