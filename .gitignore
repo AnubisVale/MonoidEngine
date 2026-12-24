@@ -1,0 +1,14 @@
+# Build outputs
+rust/target/
+android/build/
+build/
+*.apk
+*.idsig
+*.dex
+*.class
+*.so
+*.o
+
+# Signing keys & local secrets
+*.keystore
+*.jks
