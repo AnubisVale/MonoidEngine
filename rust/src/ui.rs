@@ -1640,3 +1640,188 @@ pub fn collect_ui_instances(
         if world.ui_scroll_views.enabled[sd] != 0 { push_target(world.ui_scroll_views.entity[sd], 0.0, 0.0); }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::spawn_scene;
+    use crate::scheduler::{BatchPool, Scheduler, TickContext};
+
+    #[test]
+    fn rect_math_kelvin_and_pointer_queue() {
+        assert!(rect_contains([0.0, 0.0, 100.0, 50.0], Vec2::new(50.0, 25.0)));
+        assert!(!rect_contains([0.0, 0.0, 100.0, 50.0], Vec2::new(150.0, 25.0)));
+        let inter = rect_intersect([0.0, 0.0, 100.0, 100.0], [50.0, 50.0, 150.0, 150.0]);
+        assert_eq!(inter, [50.0, 50.0, 100.0, 100.0]);
+
+        let warm = kelvin_to_rgb(2500.0);
+        let cool = kelvin_to_rgb(9000.0);
+        assert!(warm[0] > warm[2]);
+        assert!(cool[2] > cool[0]);
+
+        let (tx, rx) = pointer_queue();
+        assert!(tx.push(PointerEvent::Down((Vec3::ZERO, Vec3::NEG_Z))));
+        assert!(tx.push(PointerEvent::Up));
+        let mut out = Vec::new();
+        rx.drain(&mut out);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn ui_layout_collect_drag_scroll_and_editor_helpers() {
+        let mut w = World::default();
+        let scene = spawn_scene(&mut w);
+        let mut pool = BatchPool::new();
+        let sched = Scheduler::engine_default();
+        let mut ctx = TickContext::new(pool.num_workers());
+        w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+
+        assert_eq!(material_editor_target(&w), Some(scene.main_cube));
+        assert_eq!(active_camera_entity(&w), Some(scene.player));
+        for p in [
+            MaterialParam::Metallic, MaterialParam::Roughness,
+            MaterialParam::BaseHue, MaterialParam::Exposure, MaterialParam::LightAzimuth,
+        ] {
+            let v = get_editor_param(&w, p);
+            assert!(!format_param_value(p, v).is_empty());
+            set_editor_param(&mut w, p, v);
+        }
+        apply_preset_to_target(&mut w, PbrMaterial::default());
+        reset_editor(&mut w);
+
+        let mut instances = Vec::new();
+        let mut targets = Vec::new();
+        collect_ui_instances(&w, &mut instances, &mut targets);
+        assert!(!instances.is_empty());
+        assert!(!targets.is_empty());
+
+        let canvas_pos = w.transforms.get(scene.inspector_canvas).unwrap().pos;
+        let ray_origin = Vec3::from(canvas_pos) + Vec3::Z * 1.5;
+        let ray_dir = (Vec3::from(canvas_pos) - ray_origin).normalize();
+        let _hit = hit_test_targets((ray_origin, ray_dir), &targets);
+        ui_pointer_system(&[
+            PointerEvent::Down((ray_origin, ray_dir)),
+            PointerEvent::Drag((ray_origin + Vec3::new(0.05, 0.05, 0.0), ray_dir)),
+            PointerEvent::Up,
+        ], &mut w);
+
+        for d in 0..w.ui_scroll_views.len() {
+            w.ui_scroll_views.velocity_y[d] = 120.0;
+        }
+        ui_scroll_inertia_system(1.0 / 60.0, &mut w);
+        pool.shutdown();
+    }
+
+    #[test]
+    fn ui_draggable_scrollview_slider_and_button_actions() {
+        let mut w = World::default();
+        let scene = spawn_scene(&mut w);
+        let mut pool = BatchPool::new();
+        let sched = Scheduler::engine_default();
+        let mut ctx = TickContext::new(pool.num_workers());
+        w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+
+        // Exercise UIDraggable on the Inspector title bar via real world-space raycast
+        assert!(w.ui_draggables.len() >= 1);
+        let drag_entity = w.ui_draggables.entity[0];
+        let drag_rd = w.rects.dense_of(drag_entity).unwrap();
+        let drag_rect = w.rects.local_rect[drag_rd];
+        let canvas_d = w.canvases.dense_of(scene.inspector_canvas).unwrap();
+        let canvas_size = [w.canvases.width_px[canvas_d], w.canvases.height_px[canvas_d]];
+        let ppu = w.canvases.pixels_per_unit[canvas_d];
+        let canvas_td = w.transforms.dense_of(scene.inspector_canvas).unwrap();
+        let canvas_mat = w.transforms.world_mat[canvas_td];
+
+        let px_to_world = |px: Vec2| -> Vec3 {
+            let lx = (px.x - 0.5 * canvas_size[0]) / ppu;
+            let ly = (px.y - 0.5 * canvas_size[1]) / ppu;
+            canvas_mat.transform_point3(Vec3::new(lx, ly, 0.0))
+        };
+        let ray_to = |target: Vec3| -> Ray {
+            let normal = canvas_mat.transform_vector3(Vec3::Z).normalize();
+            let origin = target + normal * 1.0;
+            (origin, -normal)
+        };
+
+        let title_center = Vec2::new(
+            0.5 * (drag_rect[0] + drag_rect[2]),
+            0.5 * (drag_rect[1] + drag_rect[3]),
+        );
+        let p0 = px_to_world(title_center);
+        let p1 = p0 + Vec3::new(0.15, 0.10, 0.0);
+        let pos_before = Vec3::from(w.transforms.get(scene.inspector_canvas).unwrap().pos);
+        ui_pointer_system(&[
+            PointerEvent::Down(ray_to(p0)),
+            PointerEvent::Drag(ray_to(p1)),
+            PointerEvent::Up,
+        ], &mut w);
+        let pos_after = Vec3::from(w.transforms.get(scene.inspector_canvas).unwrap().pos);
+        assert!((pos_after - pos_before).length() > 0.05, "dragging title bar should move canvas");
+
+        // Exercise UIScrollView drag gesture
+        if w.ui_scroll_views.len() > 0 {
+            let sv_entity = w.ui_scroll_views.entity[0];
+            w.ui_scroll_views.content_height[0] = 900.0;
+            let sv_rd = w.rects.dense_of(sv_entity).unwrap();
+            let sv_rect = w.rects.local_rect[sv_rd];
+            let sv_c = Vec2::new(
+                0.5 * (sv_rect[0] + sv_rect[2]),
+                0.5 * (sv_rect[1] + sv_rect[3]),
+            );
+            let s0 = px_to_world(sv_c);
+            let s1 = px_to_world(sv_c - Vec2::new(0.0, 60.0));
+            ui_pointer_system(&[
+                PointerEvent::Down(ray_to(s0)),
+                PointerEvent::Drag(ray_to(s1)),
+                PointerEvent::Up,
+            ], &mut w);
+            ui_scroll_inertia_system(1.0 / 60.0, &mut w);
+        }
+
+        // Spawn a standalone UISlider on the Inspector canvas and exercise sync_slider_visuals
+        let slider_e = w.spawn();
+        let fill_e = w.spawn();
+        let knob_e = w.spawn();
+        let val_e = w.spawn();
+        w.insert_rect(slider_e, RectTransform { size_delta: Vec2::new(120.0, 20.0), ..Default::default() });
+        w.insert_rect(fill_e, RectTransform { size_delta: Vec2::new(60.0, 20.0), ..Default::default() });
+        w.insert_rect(knob_e, RectTransform { size_delta: Vec2::new(12.0, 20.0), ..Default::default() });
+        w.insert_rect(val_e, RectTransform { size_delta: Vec2::new(40.0, 20.0), ..Default::default() });
+        let _ = w.set_parent(slider_e, scene.inspector_canvas);
+        let _ = w.set_parent(fill_e, slider_e);
+        let _ = w.set_parent(knob_e, slider_e);
+        let _ = w.set_parent(val_e, slider_e);
+        w.insert_ui_text(val_e, UIText { text: "0.50".into(), ..Default::default() });
+        w.insert_ui_slider(slider_e, UISlider {
+            target_param: MaterialParam::Metallic,
+            min: 0.0,
+            max: 1.0,
+            value: 0.5,
+            fill_entity: fill_e,
+            knob_entity: knob_e,
+            value_text_entity: val_e,
+        });
+        sync_all_sliders_from_material(&mut w);
+        let sd = w.ui_sliders.dense_of(slider_e).unwrap();
+        sync_slider_visuals(&mut w, sd);
+
+        for action in [
+            UIButtonAction::PresetChrome,
+            UIButtonAction::PresetGold,
+            UIButtonAction::PresetMatte,
+            UIButtonAction::ResetMaterial,
+            UIButtonAction::ToggleMorph,
+            UIButtonAction::InspectorSelect(scene.child_cube),
+            UIButtonAction::InspectorToggleCollapse(scene.main_cube),
+            UIButtonAction::InspectorToggleComponent(scene.main_cube, 0),
+            UIButtonAction::InspectorScrollLeft(1),
+            UIButtonAction::InspectorScrollRight(1),
+            UIButtonAction::InspectorFocus(Some(scene.main_cube)),
+            UIButtonAction::InspectorFocusOut,
+            UIButtonAction::InspectorEditField(scene.main_cube, 0, 0),
+        ] {
+            execute_button_action(&mut w, action);
+        }
+        pool.shutdown();
+    }
+}

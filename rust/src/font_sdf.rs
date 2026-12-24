@@ -266,3 +266,30 @@ fn glyph_5x7(code: u8) -> [u8; 7] {
         _ => [0x00; 7],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdf_atlas_dimensions_and_uv_invariants() {
+        let atlas = generate_sdf_atlas();
+        assert_eq!(atlas.width, ATLAS_W);
+        assert_eq!(atlas.height, ATLAS_H);
+        assert_eq!(atlas.data.len(), (ATLAS_W * ATLAS_H) as usize);
+
+        // Must contain both interior (>128) and exterior (<128) distance values
+        assert!(atlas.data.iter().any(|&v| v > 180));
+        assert!(atlas.data.iter().any(|&v| v < 80));
+
+        // Every printable ASCII glyph has valid ordered UV bounds in [0, 1]
+        for b in FIRST_CHAR..=LAST_CHAR {
+            let (uv0, uv1) = glyph_uv(b as char);
+            assert!(uv0[0] >= 0.0 && uv1[0] <= 1.0 && uv0[0] < uv1[0]);
+            assert!(uv0[1] >= 0.0 && uv1[1] <= 1.0 && uv0[1] < uv1[1]);
+        }
+        // Out-of-range fallback character maps cleanly
+        let (f0, f1) = glyph_uv('☃');
+        assert!(f0[0] < f1[0] && f0[1] < f1[1]);
+    }
+}

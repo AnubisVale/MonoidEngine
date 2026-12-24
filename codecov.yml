@@ -1,0 +1,41 @@
+codecov:
+  require_ci_to_pass: true
+
+coverage:
+  precision: 2
+  round: down
+  range: "50...95"
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1%
+      unit:
+        flags:
+          - unit
+        target: 75%
+        threshold: 0%
+      integration:
+        flags:
+          - integration
+        target: 50%
+        threshold: 0%
+    patch:
+      default:
+        target: 70%
+        threshold: 2%
+
+flags:
+  unit:
+    paths:
+      - rust/src/
+    carryforward: true
+  integration:
+    paths:
+      - rust/src/
+    carryforward: true
+
+ignore:
+  - "rust/src/android.rs"
+  - "rust/tests/**"
+  - "android/**"

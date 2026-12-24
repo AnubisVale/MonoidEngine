@@ -406,3 +406,65 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
     world.physics_scratch.entries = entries;
     world.physics_scratch.epa = epa;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs::{CharacterController, Transform, World};
+    use crate::physics::{BoxCollider, CapsuleCollider};
+    use crate::scheduler::{BatchPool, Scheduler, TickContext};
+    use glam::Vec3A;
+
+    fn world_with_floor_and_player() -> World {
+        let mut w = World::default();
+        let floor = w.spawn();
+        w.insert_transform(floor, Transform { pos: Vec3A::new(0.0, -0.5, 0.0), ..Default::default() });
+        w.box_colliders.insert(floor, BoxCollider { half_extents: [10.0, 0.5, 10.0], ..Default::default() });
+
+        let player = w.spawn();
+        w.insert_transform(player, Transform { pos: Vec3A::new(0.0, 1.05, 0.0), ..Default::default() });
+        w.insert_user_input(player);
+        w.insert_controller(player, CharacterController::default());
+        w.locomotions.insert(player, LocomotionController::default());
+        w.capsule_colliders.insert(player, CapsuleCollider { center: [0.0, -0.55, 0.0], radius: 0.3, half_height: 0.45, ..Default::default() });
+        w.player = player;
+        w
+    }
+
+    #[test]
+    fn locomotion_modes_walk_jump_flight_noclip_zerog() {
+        assert_eq!(LocomotionMode::from_u8(0).name(), "Walk");
+        assert_eq!(LocomotionMode::from_u8(1).name(), "Flight");
+        assert_eq!(LocomotionMode::from_u8(2).name(), "Noclip");
+        assert_eq!(LocomotionMode::from_u8(3).name(), "ZeroG");
+        assert_eq!(LocomotionMode::from_u8(99), LocomotionMode::Walk);
+
+        let mut w = world_with_floor_and_player();
+        let mut pool = BatchPool::new();
+        let sched = Scheduler::engine_default();
+        let mut ctx = TickContext::new(pool.num_workers());
+        for _ in 0..30 {
+            w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+        }
+        let loco = w.locomotions.get(w.player).unwrap();
+        assert!(loco.grounded, "player should settle grounded on floor");
+
+        let d = w.inputs.dense_of(w.player).unwrap();
+        w.inputs.move_axes[d] = glam::Vec2::new(0.0, 1.0);
+        w.inputs.sprint[d] = true;
+        w.inputs.jump[d] = true;
+        w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+        w.inputs.jump[d] = false;
+        let after_jump = w.locomotions.get(w.player).unwrap();
+        assert!(after_jump.velocity[1] > 3.0);
+
+        for expected_mode in [1u8, 2u8, 3u8, 0u8] {
+            w.inputs.cycle_mode[d] = true;
+            w.inputs.vertical[d] = 1.0;
+            w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+            w.inputs.cycle_mode[d] = false;
+            assert_eq!(w.locomotions.get(w.player).unwrap().mode, expected_mode);
+        }
+        pool.shutdown();
+    }
+}

@@ -20,3 +20,9 @@ debug/
 **/*.rs.bk
 **/mutants.out*/
 rustc-ice-*.txt
+
+# Coverage & APK staging artifacts
+*.lcov
+apk-build/
+rust/target/llvm-cov-target/
+target/llvm-cov-target/

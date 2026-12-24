@@ -4,7 +4,8 @@ use crate::ui::{hit_test_targets, PointerEvent};
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::sync::{Mutex, Once};
 
 pub struct App {
@@ -20,19 +21,46 @@ fn app<'a>(h: jlong) -> Option<&'a Mutex<App>> {
 
 fn with<R>(h: jlong, default: R, f: impl FnOnce(&Mutex<App>) -> R) -> R {
     match app(h) {
-        Some(m) => match catch_unwind(AssertUnwindSafe(|| f(m))) {
+        Some(m) => match crate::logging::guard_boundary("android_jni", AssertUnwindSafe(|| f(m))) {
             Ok(r) => r,
-            Err(_) => { log::error!("pbrviz: caught panic in native call"); default }
+            Err(err) => {
+                log::error!("MonoidEngine JNI boundary error: {err}");
+                default
+            }
         },
         None => default,
     }
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeInitLogging(mut e: JNIEnv, _c: JClass, log_dir: JString) {
+    let dir: Option<PathBuf> = e.get_string(&log_dir).ok().map(|s| PathBuf::from(String::from(s)));
+    let _ = crate::logging::guard_boundary("nativeInitLogging", AssertUnwindSafe(move || {
+        let cfg = crate::logging::LogConfig {
+            level: log::LevelFilter::Info,
+            log_dir: dir.clone(),
+            ..Default::default()
+        };
+        match crate::logging::init_logging(cfg) {
+            Ok(()) => {
+                crate::logging::install_panic_hook();
+                log::info!("MonoidEngine logging initialized (dir={:?})", dir);
+                crate::logging::flush_logs();
+            }
+            Err(err) => {
+                let _ = crate::logging::init_logging(crate::logging::LogConfig::default());
+                crate::logging::install_panic_hook();
+                log::error!("Failed to initialize file logging at {:?}: {err}", dir);
+            }
+        }
+    }));
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeCreate(_e: JNIEnv, _c: JClass) -> jlong {
     INIT.call_once(|| {
-        android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("pbrviz"));
-        std::panic::set_hook(Box::new(|info| log::error!("pbrviz panic: {info}")));
+        let _ = crate::logging::init_logging(crate::logging::LogConfig::default());
+        crate::logging::install_panic_hook();
     });
     let a = Box::new(Mutex::new(App {
         renderer: Renderer::new(),
@@ -44,7 +72,7 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeCreate(_e: JNIEnv
 #[no_mangle]
 pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeDestroy(_e: JNIEnv, _c: JClass, h: jlong) {
     if h != 0 {
-        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        let _ = crate::logging::guard_boundary("nativeDestroy", AssertUnwindSafe(|| unsafe {
             let b = Box::from_raw(h as *mut Mutex<App>);
             b.lock().unwrap_or_else(|p| p.into_inner()).engine.shutdown();
             drop(b);
@@ -66,7 +94,7 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeSurfaceCreated(e:
             Ok(()) => a.renderer.last_error.clear(),
             Err(err) => {
                 log::error!("pbrviz attach failed: {err}");
-                a.renderer.last_error = err;
+                a.renderer.last_error = err.to_string();
                 unsafe { ndk_sys::ANativeWindow_release(nw) };
             }
         }

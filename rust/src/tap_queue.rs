@@ -58,3 +58,33 @@ impl TapConsumer {
         r.head.store(head, Ordering::Release);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_drain_wrap_and_full_capacity() {
+        let (tx, rx) = tap_queue();
+        let mut out = Vec::new();
+        rx.drain(&mut out);
+        assert!(out.is_empty());
+
+        for i in 0..CAP {
+            assert!(tx.push((Vec3::splat(i as f32), Vec3::NEG_Z)));
+        }
+        assert!(!tx.push((Vec3::ZERO, Vec3::Z)));
+
+        rx.drain(&mut out);
+        assert_eq!(out.len(), CAP);
+        assert_eq!(out[0].0, Vec3::ZERO);
+        assert_eq!(out[CAP - 1].0, Vec3::splat((CAP - 1) as f32));
+
+        for i in 0..10 {
+            assert!(tx.push((Vec3::new(i as f32, 1.0, 2.0), Vec3::Y)));
+        }
+        rx.drain(&mut out);
+        assert_eq!(out.len(), 10);
+        assert_eq!(out[9].0.x, 9.0);
+    }
+}

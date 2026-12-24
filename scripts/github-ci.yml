@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test-and-coverage:
+    name: Test & Codecov Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & llvm-tools-preview
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Run debug & release tests (0 warnings)
+        working-directory: rust
+        run: |
+          cargo test
+          cargo test --release
+
+      - name: Measure Unit & Integration Coverage (>=75% unit, >=50% integration)
+        run: |
+          chmod +x scripts/coverage.sh
+          ./scripts/coverage.sh --keep-lcov
+
+      - name: Upload Unit Coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: rust/coverage-unit.lcov
+          flags: unit
+          name: unit-coverage
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Upload Integration Coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: rust/coverage-integration.lcov
+          flags: integration
+          name: integration-coverage
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

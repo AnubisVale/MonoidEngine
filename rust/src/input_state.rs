@@ -91,3 +91,47 @@ impl InputBridge {
         self.cycle_mode.store(false, Ordering::Release);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_look_vertical_sprint_and_edge_flags() {
+        let bridge = InputBridge::new();
+        bridge.set_move_axes(2.5, -3.0);
+        bridge.set_vertical(f32::NAN);
+        bridge.add_look_delta(0.25, -0.1);
+        bridge.add_look_delta(0.15, 0.05);
+        bridge.add_look_delta(f32::INFINITY, 0.0);
+        bridge.set_sprint(true);
+        bridge.request_jump();
+        bridge.request_cycle_mode();
+        bridge.request_reset();
+
+        let f1 = bridge.drain();
+        assert_eq!(f1.move_axes, Vec2::new(1.0, -1.0));
+        assert_eq!(f1.vertical, 0.0);
+        assert!((f1.look_delta.x - 0.40).abs() < 1e-5);
+        assert!((f1.look_delta.y + 0.05).abs() < 1e-5);
+        assert!(f1.sprint);
+        assert!(f1.jump);
+        assert!(f1.cycle_mode);
+        assert!(f1.reset);
+
+        // Edge flags and look deltas are consumed; move axes and sprint persist.
+        let f2 = bridge.drain();
+        assert_eq!(f2.look_delta, Vec2::ZERO);
+        assert!(!f2.jump && !f2.cycle_mode && !f2.reset);
+        assert!(f2.sprint);
+
+        bridge.set_vertical(-0.5);
+        assert!((bridge.drain().vertical + 0.5).abs() < 1e-6);
+
+        bridge.clear();
+        let f3 = bridge.drain();
+        assert_eq!(f3.move_axes, Vec2::ZERO);
+        assert_eq!(f3.vertical, 0.0);
+        assert!(!f3.sprint);
+    }
+}

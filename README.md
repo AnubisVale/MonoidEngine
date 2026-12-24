@@ -75,3 +75,21 @@ Requires Rust with the `aarch64-linux-android` target, Android SDK (`android-35`
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Testing, Coverage & Diagnostics
+
+MonoidEngine enforces Codecov coverage gates via `cargo-llvm-cov` (configured in `codecov.yml` and `.github/workflows/ci.yml`):
+- **Unit tests (`--lib`):** target **≥ 75%** line coverage
+- **Integration tests (`--test '*'`):** target **≥ 50%** line coverage
+
+Run the full local test & coverage verification suite:
+
+```bash
+cd rust && RUSTFLAGS="-D warnings" cargo test && cargo test --release
+./scripts/coverage.sh
+```
+
+### Error Handling & Crash Logging
+- All subsystems expose typed `thiserror` errors in `rust/src/error.rs` (`EcsError`, `PhysicsError`, `RenderGraphError`, `RendererError`, `LoggingError`, `EngineError` / `MonoidError`) with zero `anyhow` usage.
+- `rust/src/logging.rs` provides a structured `log::Log` implementation with a 512-entry in-memory crash ring buffer, rotating file sink (`monoid.log`), panic hook, `guard_boundary` `catch_unwind` wrappers at JNI and engine-thread boundaries, and standalone `crash-<timestamp>.log` dumps.
+- On Android, logs and crash dumps are written automatically to `Android/data/com.styx.pbrviz/files/logs/`.

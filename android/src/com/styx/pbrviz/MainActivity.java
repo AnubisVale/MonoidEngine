@@ -23,6 +23,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import java.io.File;
 
 public class MainActivity extends Activity implements SurfaceHolder.Callback, Choreographer.FrameCallback {
     long handle;
@@ -53,6 +54,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        File extBase = getExternalFilesDir(null);
+        File logDir = new File(extBase != null ? extBase : getFilesDir(), "logs");
+        logDir.mkdirs();
+        NativeBridge.nativeInitLogging(logDir.getAbsolutePath());
         handle = NativeBridge.nativeCreate();
         renderThread = new HandlerThread("pbrviz-render");
         renderThread.start();

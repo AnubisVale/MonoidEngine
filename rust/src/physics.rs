@@ -1076,3 +1076,166 @@ pub fn move_and_slide(
 
     SlideResult { pos, velocity: vel, grounded, ground_normal, hit_count }
 }
+
+/// Validate a BoxCollider returning PhysicsError on non-finite or non-positive extents.
+pub fn validate_box_collider(c: &BoxCollider) -> Result<(), crate::error::PhysicsError> {
+    if c.half_extents.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+        return Err(crate::error::PhysicsError::InvalidShape {
+            shape: "Box",
+            detail: format!("half_extents {:?} must be finite and > 0", c.half_extents),
+        });
+    }
+    if c.layer_mask == 0 {
+        return Err(crate::error::PhysicsError::InvalidLayerMask);
+    }
+    Ok(())
+}
+
+/// Validate a SphereCollider returning PhysicsError on invalid radius.
+pub fn validate_sphere_collider(c: &SphereCollider) -> Result<(), crate::error::PhysicsError> {
+    if !c.radius.is_finite() || c.radius <= 0.0 {
+        return Err(crate::error::PhysicsError::InvalidShape {
+            shape: "Sphere",
+            detail: format!("radius {} must be finite and > 0", c.radius),
+        });
+    }
+    if c.layer_mask == 0 {
+        return Err(crate::error::PhysicsError::InvalidLayerMask);
+    }
+    Ok(())
+}
+
+/// Validate a CapsuleCollider returning PhysicsError on invalid dimensions.
+pub fn validate_capsule_collider(c: &CapsuleCollider) -> Result<(), crate::error::PhysicsError> {
+    if !c.radius.is_finite() || c.radius <= 0.0 || !c.half_height.is_finite() || c.half_height < 0.0 {
+        return Err(crate::error::PhysicsError::InvalidShape {
+            shape: "Capsule",
+            detail: format!("radius={} half_height={} invalid", c.radius, c.half_height),
+        });
+    }
+    if c.layer_mask == 0 {
+        return Err(crate::error::PhysicsError::InvalidLayerMask);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs::{Transform, World};
+    use crate::error::PhysicsError;
+    use glam::Vec3A;
+
+    #[test]
+    fn collider_validation_and_aabb_overlap() {
+        assert!(validate_box_collider(&BoxCollider::default()).is_ok());
+        assert!(matches!(
+            validate_box_collider(&BoxCollider { half_extents: [-1.0, 1.0, 1.0], ..Default::default() }),
+            Err(PhysicsError::InvalidShape { shape: "Box", .. })
+        ));
+        assert_eq!(
+            validate_box_collider(&BoxCollider { layer_mask: 0, ..Default::default() }),
+            Err(PhysicsError::InvalidLayerMask)
+        );
+        assert!(validate_sphere_collider(&SphereCollider::default()).is_ok());
+        assert!(matches!(
+            validate_sphere_collider(&SphereCollider { radius: 0.0, ..Default::default() }),
+            Err(PhysicsError::InvalidShape { shape: "Sphere", .. })
+        ));
+        assert!(validate_capsule_collider(&CapsuleCollider::default()).is_ok());
+        assert!(matches!(
+            validate_capsule_collider(&CapsuleCollider { radius: -0.1, ..Default::default() }),
+            Err(PhysicsError::InvalidShape { shape: "Capsule", .. })
+        ));
+
+        let a = Aabb { min: Vec3::ZERO, max: Vec3::ONE };
+        let b = Aabb { min: Vec3::splat(0.5), max: Vec3::splat(1.5) };
+        let c = Aabb { min: Vec3::splat(2.0), max: Vec3::splat(3.0) };
+        assert!(a.overlaps(&b));
+        assert!(!a.overlaps(&c));
+    }
+
+    #[test]
+    fn analytical_fast_paths_and_3d_gjk_epa_narrowphase() {
+        let mut epa = EpaScratch::default();
+        let s1 = ConvexShape::Sphere { center: Vec3::ZERO, radius: 1.0 };
+        let s2 = ConvexShape::Sphere { center: Vec3::new(1.5, 0.0, 0.0), radius: 1.0 };
+        let s3 = ConvexShape::Sphere { center: Vec3::new(5.0, 0.0, 0.0), radius: 1.0 };
+        let m = collide_shapes(&s1, &s2, &mut epa).expect("overlapping spheres");
+        assert!((m.depth - 0.5).abs() < 1e-3);
+        assert!(collide_shapes(&s1, &s3, &mut epa).is_none());
+
+        let cap = ConvexShape::Capsule { a: Vec3::new(0.0, -0.5, 0.0), b: Vec3::new(0.0, 0.5, 0.0), radius: 0.4 };
+        let sp = ConvexShape::Sphere { center: Vec3::new(0.7, 0.0, 0.0), radius: 0.5 };
+        let cs = collide_shapes(&cap, &sp, &mut epa).expect("capsule-sphere overlap");
+        assert!(cs.depth > 0.15);
+
+        let obb = ConvexShape::Obb {
+            center: Vec3::ZERO,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            half_extents: Vec3::ONE,
+        };
+        let sp_obb = ConvexShape::Sphere { center: Vec3::new(1.2, 0.0, 0.0), radius: 0.5 };
+        let so = collide_shapes(&sp_obb, &obb, &mut epa).expect("sphere-obb overlap");
+        assert!((so.depth - 0.3).abs() < 1e-3);
+
+        let rot = Quat::from_euler(glam::EulerRot::YXZ, 0.6, 0.4, 0.2);
+        let obb_rot = ConvexShape::Obb {
+            center: Vec3::new(1.1, 0.2, 0.0),
+            axes: [rot * Vec3::X, rot * Vec3::Y, rot * Vec3::Z],
+            half_extents: Vec3::splat(0.8),
+        };
+        let gjk = gjk_epa(&obb, &obb_rot).expect("rotated obb-obb GJK/EPA");
+        assert!(gjk.depth > 0.0);
+        assert!((gjk.normal.length() - 1.0).abs() < 1e-3);
+
+        let cap_obb = gjk_epa(&cap, &obb).expect("capsule-obb GJK/EPA");
+        assert!(cap_obb.depth > 0.0);
+    }
+
+    #[test]
+    fn world_overlap_query_and_move_and_slide_step_up() {
+        let mut w = World::default();
+        let floor = w.spawn();
+        w.insert_transform(floor, Transform { pos: Vec3A::new(0.0, -0.5, 0.0), ..Default::default() });
+        w.box_colliders.insert(floor, BoxCollider { half_extents: [10.0, 0.5, 10.0], ..Default::default() });
+
+        let step = w.spawn();
+        w.insert_transform(step, Transform { pos: Vec3A::new(2.0, 0.1, 0.0), ..Default::default() });
+        w.box_colliders.insert(step, BoxCollider { half_extents: [1.0, 0.1, 2.0], ..Default::default() });
+
+        let trig = w.spawn();
+        w.insert_transform(trig, Transform { pos: Vec3A::new(0.0, 0.5, 0.0), ..Default::default() });
+        w.sphere_colliders.insert(trig, SphereCollider { radius: 0.5, is_trigger: true, ..Default::default() });
+
+        let mover = w.spawn();
+        w.insert_transform(mover, Transform { pos: Vec3A::new(0.0, 0.85, 0.0), ..Default::default() });
+        w.capsule_colliders.insert(mover, CapsuleCollider { center: [0.0, -0.5, 0.0], radius: 0.3, half_height: 0.35, ..Default::default() });
+
+        let mut scratch = PhysicsScratch::default();
+        collect_world_colliders(&w, &mut scratch.entries);
+        assert_eq!(scratch.entries.len(), 4);
+
+        let (shape, mask) = entity_mover_shape(&w, mover, Vec3::new(0.0, 0.85, 0.0), Quat::IDENTITY, Vec3::ONE);
+        let mut hits = Vec::new();
+        overlap_query(&shape, mover, mask, true, &scratch.entries, &mut scratch.epa, &mut hits);
+        assert!(hits.iter().any(|&(e, _)| e == trig));
+
+        let res = move_and_slide(
+            mover,
+            shape,
+            Vec3::new(0.65, 1.0, 0.0),
+            Vec3::new(4.0, -1.0, 0.0),
+            0.25,
+            Vec3::Y,
+            45.0,
+            0.35,
+            true,
+            mask,
+            &scratch.entries,
+            &mut scratch.epa,
+        );
+        assert!(res.grounded);
+        assert!(res.pos.x > 1.0);
+    }
+}

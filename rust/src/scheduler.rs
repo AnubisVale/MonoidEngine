@@ -427,3 +427,83 @@ pub struct TickContext {
     pub commands: CommandBuffers,
     pub button_hits: u32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs::{Transform, World};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn batch_pool_executes_small_and_large_workloads() {
+        let mut pool = BatchPool::new();
+        assert!(pool.num_workers() >= 1);
+
+        let small_sum = AtomicUsize::new(0);
+        pool.parallel_for_batches(100, BATCH_SIZE, &|_wid, range| {
+            for i in range { small_sum.fetch_add(i, Ordering::Relaxed); }
+        });
+        assert_eq!(small_sum.load(Ordering::Relaxed), 4950);
+
+        let large_sum = AtomicUsize::new(0);
+        let n = PARALLEL_THRESHOLD * 3;
+        pool.parallel_for_batches(n, BATCH_SIZE, &|_wid, range| {
+            for i in range { large_sum.fetch_add(i, Ordering::Relaxed); }
+        });
+        assert_eq!(large_sum.load(Ordering::Relaxed), n * (n - 1) / 2);
+
+        pool.parallel_for_batches(0, BATCH_SIZE, &|_, _| panic!("should not run for count=0"));
+        pool.shutdown();
+    }
+
+    #[test]
+    fn temp_write_buffers_and_command_buffers() {
+        let mut twb: TempWriteBuffers<u32> = TempWriteBuffers::new(4);
+        assert_eq!(twb.num_slots(), 4);
+        twb.push_for_worker(0, 10);
+        twb.push_for_worker(2, 20);
+        twb.push_for_worker(2, 30);
+        assert_eq!(twb.pending(), 3);
+        let mut collected = Vec::new();
+        twb.flush(|v| collected.push(v));
+        assert_eq!(collected, vec![10, 20, 30]);
+        assert_eq!(twb.pending(), 0);
+        assert_eq!(twb.capacities().len(), 4);
+
+        let mut world = World::default();
+        let e = world.spawn();
+        world.insert_transform(e, Transform::default());
+        let mut cmds = CommandBuffers::new(2);
+        cmds.push_for_worker(0, EcsCommand::Despawn(e));
+        cmds.flush(&mut world);
+        assert!(!world.entities.is_alive(e));
+    }
+
+    #[test]
+    fn scheduler_conflict_detection_and_default_dag() {
+        let a = SystemAccess {
+            reads: ComponentMask::TRANSFORM,
+            writes: ComponentMask::SPINNER,
+            uses_temp_writes: false,
+        };
+        let b = SystemAccess {
+            reads: ComponentMask::SPINNER,
+            writes: ComponentMask::BUTTON,
+            uses_temp_writes: false,
+        };
+        let c = SystemAccess {
+            reads: ComponentMask::TRANSFORM,
+            writes: ComponentMask::UI,
+            uses_temp_writes: false,
+        };
+        assert!(conflicts(&a, &b));
+        assert!(!conflicts(&a, &c));
+
+        let sched = Scheduler::engine_default();
+        let names = sched.order_names();
+        assert!(names.len() >= 8);
+        assert!(names.contains(&"locomotion"));
+        assert!(names.contains(&"transforms") || names.iter().any(|n| n.contains("transform")));
+        let _ctx = TickContext::new(2);
+    }
+}

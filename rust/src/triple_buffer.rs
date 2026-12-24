@@ -63,3 +63,28 @@ impl<T> Consumer<T> {
         unsafe { &*self.buf.slots[self.front as usize].get() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TripleBuffer;
+
+    #[test]
+    fn triple_buffer_publishes_latest_and_handles_multiple_writes() {
+        let (mut prod, mut cons) = TripleBuffer::<u64>::new();
+        assert_eq!(*cons.read(), 0);
+        assert!(!cons.update());
+
+        *prod.write_slot() = 42;
+        prod.publish();
+        assert!(cons.update());
+        assert_eq!(*cons.read(), 42);
+        assert!(!cons.update());
+
+        *prod.write_slot() = 100;
+        prod.publish();
+        *prod.write_slot() = 200;
+        prod.publish();
+        assert!(cons.update());
+        assert_eq!(*cons.read(), 200);
+    }
+}

@@ -697,13 +697,13 @@ impl Renderer {
         format!("{} · {:.0} FPS", b, self.fps)
     }
 
-    fn ensure_core(&mut self, surface: &wgpu::Surface<'static>) -> Result<(), String> {
+    fn ensure_core(&mut self, surface: &wgpu::Surface<'static>) -> Result<(), crate::error::RendererError> {
         if self.core.is_some() { return Ok(()); }
         let adapter = pollster::block_on(self.instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(surface),
             force_fallback_adapter: false,
-        })).map_err(|e| format!("no adapter: {e}"))?;
+        })).map_err(|e| crate::error::RendererError::NoAdapter(e.to_string()))?;
         let info = adapter.get_info();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("pbrviz"),
@@ -711,7 +711,7 @@ impl Renderer {
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
-        })).map_err(|e| format!("device: {e}"))?;
+        })).map_err(|e| crate::error::RendererError::DeviceRequest(e.to_string()))?;
         device.on_uncaptured_error(Box::new(|e| log::error!("wgpu uncaptured error: {e}")));
 
         use wgpu::util::DeviceExt;
@@ -1067,9 +1067,9 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn attach(&mut self, native_window: *mut std::ffi::c_void, w: u32, h: u32) -> Result<(), String> {
+    pub fn attach(&mut self, native_window: *mut std::ffi::c_void, w: u32, h: u32) -> Result<(), crate::error::RendererError> {
         self.detach();
-        let nn = std::ptr::NonNull::new(native_window).ok_or("null native window")?;
+        let nn = std::ptr::NonNull::new(native_window).ok_or(crate::error::RendererError::NullNativeWindow)?;
         let raw_window_handle = raw_window_handle::RawWindowHandle::AndroidNdk(raw_window_handle::AndroidNdkWindowHandle::new(nn));
         let raw_display_handle = raw_window_handle::RawDisplayHandle::Android(raw_window_handle::AndroidDisplayHandle::new());
         let surface = unsafe {
@@ -1077,7 +1077,7 @@ impl Renderer {
                 raw_display_handle,
                 raw_window_handle,
             })
-        }.map_err(|e| format!("surface: {e}"))?;
+        }.map_err(|e| crate::error::RendererError::SurfaceCreation(e.to_string()))?;
         if let Err(e) = self.ensure_core(&surface) {
             drop(surface);
             return Err(e);
@@ -1085,7 +1085,7 @@ impl Renderer {
         let core = self.core.as_ref().unwrap();
         let caps = surface.get_capabilities(&core.adapter);
         if caps.formats.is_empty() {
-            return Err("surface has no formats".into());
+            return Err(crate::error::RendererError::NoSurfaceFormats);
         }
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
         let srgb = format.is_srgb();
@@ -1491,4 +1491,42 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) { self.detach(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{fill_snapshot, spawn_scene, RenderSnapshot};
+    use crate::ecs::World;
+    use crate::error::RendererError;
+    use crate::scheduler::{BatchPool, Scheduler, TickContext};
+
+    #[test]
+    fn cpu_uniforms_packing_and_renderer_lifecycle() {
+        assert_eq!(c4([1.0, 2.0, 3.0], 4.0), [1.0, 2.0, 3.0, 4.0]);
+
+        let mut w = World::default();
+        let _scene = spawn_scene(&mut w);
+        let mut pool = BatchPool::new();
+        let sched = Scheduler::engine_default();
+        let mut ctx = TickContext::new(pool.num_workers());
+        w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+
+        let mut snap = RenderSnapshot::default();
+        fill_snapshot(&mut snap, &w, 60.0, 1, 0);
+
+        let ud = build_uniforms(&snap, 1280, 720, 6, 1.0, 1, false);
+        assert!(ud.uniforms.cam_pos[3] > 0.0);
+        assert!(ud.view_proj.determinant().is_finite());
+        assert!(ud.eye.is_finite());
+
+        let mut r = Renderer::new();
+        assert!(r.info().contains("starting"));
+        assert_eq!(r.attach(std::ptr::null_mut(), 800, 600), Err(RendererError::NullNativeWindow));
+        r.resize(0, 0);
+        let (ro, rd) = r.screen_ray(400.0, 300.0);
+        assert!(ro.is_finite() && (rd.length() - 1.0).abs() < 1e-4);
+        r.detach();
+        pool.shutdown();
+    }
 }

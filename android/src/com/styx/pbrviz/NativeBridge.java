@@ -5,6 +5,7 @@ import android.view.Surface;
 public final class NativeBridge {
     static { System.loadLibrary("pbrviz"); }
     private NativeBridge() {}
+    public static native void nativeInitLogging(String logDir);
     public static native long nativeCreate();
     public static native void nativeDestroy(long h);
     public static native void nativeSurfaceCreated(long h, Surface s, int w, int hgt);

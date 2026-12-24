@@ -4,7 +4,6 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
-use std::fmt;
 
 /// Strongly typed virtual resource handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -85,27 +84,7 @@ pub struct ResourceLifetime {
     pub last_pass: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GraphError {
-    CycleDetected { involved: Vec<&'static str> },
-    UnknownResource(ResourceId),
-    EmptyGraph,
-}
-
-impl fmt::Display for GraphError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            GraphError::CycleDetected { involved } => {
-                write!(f, "render graph cycle detected involving passes: {:?}", involved)
-            }
-            GraphError::UnknownResource(id) => {
-                write!(f, "render graph references unknown resource {:?}", id)
-            }
-            GraphError::EmptyGraph => write!(f, "render graph has no passes"),
-        }
-    }
-}
-impl std::error::Error for GraphError {}
+pub use crate::error::RenderGraphError as GraphError;
 
 /// Declarative per-pass resource access builder.
 pub struct PassBuilder {
@@ -591,4 +570,51 @@ pub fn build_engine_frame_graph(
     });
 
     g.compile(&[swapchain])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_compile_hazards_culling_lifetimes_and_errors() {
+        let empty: RenderGraphBuilder<&'static str> = RenderGraphBuilder::new();
+        assert_eq!(empty.compile(&[]).unwrap_err(), GraphError::EmptyGraph);
+
+        let mut bad = RenderGraphBuilder::new();
+        bad.add_pass("p", PassKind::Render, "p", |pb| {
+            pb.write(ResourceId(999));
+        });
+        assert!(matches!(bad.compile(&[ResourceId(999)]), Err(GraphError::UnknownResource(_))));
+
+        let mut g = RenderGraphBuilder::new();
+        let tex = g.create_texture("r", TextureDesc {
+            width: 64, height: 64, depth_or_layers: 1, mip_levels: 1, format: "rgba8", imported: false,
+        });
+        let buf = g.create_buffer("b", BufferDesc { size: 128, imported: false });
+        let p0 = g.add_pass("p0", PassKind::Compute, "p0", |pb| {
+            pb.write(tex);
+            pb.write(buf);
+        });
+        let out = g.create_texture("out", TextureDesc {
+            width: 64, height: 64, depth_or_layers: 1, mip_levels: 1, format: "rgba8", imported: false,
+        });
+        let _p1 = g.add_pass("p1", PassKind::Render, "p1", |pb| {
+            pb.read(tex);
+            pb.read(buf);
+            pb.write(out);
+            pb.depends_on(p0);
+        });
+        let compiled = g.compile(&[out]).expect("valid graph");
+        assert_eq!(compiled.execution_order.len(), 2);
+        assert!(!compiled.lifetimes.is_empty());
+
+        let g_on = build_engine_frame_graph(1280, 720, true).expect("gi on");
+        let g_off = build_engine_frame_graph(1280, 720, false).expect("gi off");
+        assert!(g_on.execution_order.len() > g_off.execution_order.len());
+        assert!(!g_off.culled_passes.is_empty());
+        assert!(!g_on.lifetimes.is_empty());
+        assert!(g_on.execution_order.iter().any(|p| p.key == FramePassKey::GiResolve));
+        assert!(!g_off.execution_order.iter().any(|p| p.key == FramePassKey::GiResolve));
+    }
 }

@@ -1,6 +1,8 @@
+pub mod error;
+pub mod logging;
 pub mod mesh;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-mod renderer;
+pub mod renderer;
 pub mod render_graph;
 pub mod ecs;
 pub mod triple_buffer;

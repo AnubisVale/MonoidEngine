@@ -1686,3 +1686,105 @@ pub fn inspector_tick_system(world: &mut World) {
         }
     }
 }
+
+/// Typed fallible wrapper around apply_field_edit returning EcsError.
+pub fn try_apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> Result<(), crate::error::EcsError> {
+    if !world.entities.is_alive(id.entity) {
+        return Err(crate::error::EcsError::DeadEntity(id.entity));
+    }
+    let as_f32 = match val { FieldValue::Float(v) => v, FieldValue::Int(v) => v as f32 };
+    if as_f32.is_nan() || !as_f32.is_finite() {
+        return Err(crate::error::EcsError::InvalidValue {
+            field: "field_value",
+            reason: "value must be finite".into(),
+        });
+    }
+    let Some((name, _kind, editable)) = field_meta(id.component, id.field_idx) else {
+        return Err(crate::error::EcsError::InvalidField {
+            component: id.component.name(),
+            field_idx: id.field_idx,
+        });
+    };
+    if !editable {
+        return Err(crate::error::EcsError::ReadOnlyField {
+            component: id.component.name(),
+            field: name,
+        });
+    }
+    if !apply_field_edit(world, id, val) {
+        return Err(crate::error::EcsError::MissingComponent {
+            entity: id.entity,
+            component: id.component.name(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::spawn_scene;
+    use crate::error::EcsError;
+
+    #[test]
+    fn name_store_and_all_component_kinds_roundtrip() {
+        let mut names = NameStore::default();
+        let e = Entity { index: 1, generation: 1 };
+        names.insert(e, "TestCube");
+        assert_eq!(names.get(e), Some("TestCube"));
+        names.remove(e);
+        assert_eq!(names.get(e), None);
+
+        for i in 0u8..18 {
+            let ck = ComponentKind::from_u8(i).expect("valid ComponentKind");
+            assert!(!ck.name().is_empty());
+        }
+        assert!(ComponentKind::from_u8(99).is_none());
+    }
+
+    #[test]
+    fn inspector_scene_reflection_edits_breadcrumbs_and_tick() {
+        let mut w = World::default();
+        let scene = spawn_scene(&mut w);
+
+        for e in [scene.main_cube, scene.child_cube, scene.floor, scene.player, scene.skybox, scene.gi, scene.key_light, scene.inspector_canvas] {
+            let comps = inspect_entity(&w, e);
+            assert!(!comps.is_empty());
+            for c in comps {
+                for f in c.fields {
+                    let v = read_field_value(&w, f.id).expect("read field");
+                    if f.editable {
+                        assert!(try_apply_field_edit(&mut w, f.id, v).is_ok());
+                    } else {
+                        assert!(matches!(
+                            try_apply_field_edit(&mut w, f.id, v),
+                            Err(EcsError::ReadOnlyField { .. })
+                        ));
+                    }
+                }
+            }
+        }
+
+        let bad_id = FieldId { entity: scene.main_cube, component: ComponentKind::Transform, field_idx: 250 };
+        assert!(matches!(try_apply_field_edit(&mut w, bad_id, FieldValue::Float(1.0)), Err(EcsError::InvalidField { .. })));
+        let ok_id = FieldId { entity: scene.main_cube, component: ComponentKind::Transform, field_idx: 0 };
+        assert!(matches!(try_apply_field_edit(&mut w, ok_id, FieldValue::Float(f32::NAN)), Err(EcsError::InvalidValue { .. })));
+        let dead_id = FieldId { entity: Entity { index: 999, generation: 0 }, component: ComponentKind::Transform, field_idx: 0 };
+        assert!(matches!(try_apply_field_edit(&mut w, dead_id, FieldValue::Float(1.0)), Err(EcsError::DeadEntity(_))));
+
+        w.inspector.focus_root = Some(scene.main_cube);
+        let chain = focus_breadcrumb_chain(&w);
+        assert_eq!(chain, vec![scene.main_cube]);
+        let vis = build_visible_hierarchy(&w);
+        assert!(!vis.is_empty());
+        rebuild_inspector_ui(&mut w);
+        inspector_tick_system(&mut w);
+
+        request_field_keyboard_edit(&mut w, ok_id);
+        let (tx, rx) = field_edit_queue();
+        assert!(tx.push(FieldEdit { id: ok_id, value: FieldValue::Float(0.25) }));
+        let mut drained = Vec::new();
+        rx.drain(&mut drained);
+        assert_eq!(drained.len(), 1);
+    }
+}
