@@ -51,6 +51,7 @@ pub struct Core {
     pub queue: wgpu::Queue,
     ubuf: wgpu::Buffer,
     linear_sampler: wgpu::Sampler,
+    voxel_sampler: wgpu::Sampler,
     // MRT forward pass (fixed offscreen formats)
     fwd_layout: wgpu::BindGroupLayout,
     fwd_bind: wgpu::BindGroup,
@@ -231,6 +232,7 @@ fn build_gi_targets(core: &Core, w: u32, h: u32) -> GiTargets {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&core.linear_sampler) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&gi_diffuse_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&gi_specular_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&core.voxel_sampler) },
             ],
         })
     });
@@ -409,6 +411,16 @@ impl Renderer {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let voxel_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("voxel_toroidal_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 
@@ -603,7 +615,7 @@ impl Renderer {
         let voxel_inject_binds = make_voxel_inject_binds(&VoxelInjectBindInputs {
             device: &device, layout: &voxel_inject_layout, ubuf: &ubuf, counts: &voxel_counts_buf,
             meshes: &voxel_meshes_buf, quads: &voxel_quads_buf, voxel_full_views: &voxel_full_views,
-            voxel_mip_views: &voxel_mip_views, linear_sampler: &linear_sampler,
+            voxel_mip_views: &voxel_mip_views, linear_sampler: &voxel_sampler,
         });
         let (voxel_mip_layout, voxel_mip_pipe) = create_compute_pass(
             &device, "voxel_mip_bgl", &voxel_shader, "cs_voxel_mip",
@@ -643,6 +655,7 @@ impl Renderer {
                 bgl_sampler(7, wgpu::ShaderStages::COMPUTE),
                 bgl_storage_tex(8, wgpu::TextureViewDimension::D2, HDR),
                 bgl_storage_tex(9, wgpu::TextureViewDimension::D2, HDR),
+                bgl_sampler(10, wgpu::ShaderStages::COMPUTE),
             ],
         );
 
@@ -696,6 +709,7 @@ impl Renderer {
             queue,
             ubuf,
             linear_sampler,
+            voxel_sampler,
             fwd_layout,
             fwd_bind,
             font_view,
@@ -1011,7 +1025,7 @@ impl Renderer {
                     device: &core.device, layout: &core.voxel_inject_layout, ubuf: &core.ubuf,
                     counts: &core.voxel_counts_buf, meshes: &core.voxel_meshes_buf, quads: &core.voxel_quads_buf,
                     voxel_full_views: &core.voxel_full_views, voxel_mip_views: &core.voxel_mip_views,
-                    linear_sampler: &core.linear_sampler,
+                    linear_sampler: &core.voxel_sampler,
                 });
             }
             if !core.scratch_meshes.is_empty() {

@@ -47,6 +47,7 @@ struct Uniforms {
 @group(0) @binding(7) var s_linear: sampler;
 @group(0) @binding(8) var out_gi_diffuse: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var out_gi_specular: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var s_voxel: sampler;
 
 const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
@@ -140,9 +141,12 @@ fn multi_bounce_ao(ao: f32, albedo: vec3<f32>) -> vec3<f32> {
 // Returns (radiance.rgb, occlusion). Radiance uses the energy-preserving step correction;
 // occlusion uses an opacity-conservative weight (never thinner than the stored voxel opacity)
 // so thin voxelized walls (Cornell walls are < 1 voxel thick) fully block sky leaking indoors.
-fn voxel_edge_fade(uvw: vec3<f32>) -> f32 {
-    let e = min(min(min(uvw.x, 1.0 - uvw.x), min(uvw.y, 1.0 - uvw.y)), min(uvw.z, 1.0 - uvw.z));
-    return smoothstep(0.0, 0.10, e);
+fn voxel_edge_margin(win_uvw: vec3<f32>) -> f32 {
+    return min(min(min(win_uvw.x, 1.0 - win_uvw.x), min(win_uvw.y, 1.0 - win_uvw.y)), min(win_uvw.z, 1.0 - win_uvw.z));
+}
+
+fn voxel_edge_fade(win_uvw: vec3<f32>) -> f32 {
+    return smoothstep(0.0, 0.12, voxel_edge_margin(win_uvw));
 }
 
 fn trace_voxel_cone(
@@ -169,15 +173,19 @@ fn trace_voxel_cone(
     for (var s = 0; s < max_steps; s = s + 1) {
         if (occ >= 0.985 || t > max_t) { break; }
         let diameter = max(voxel_size, 2.0 * tan_half_angle * t);
-        let mip = clamp(log2(max(1.0, diameter * inv_voxel_size)), 0.0, 5.0);
         let pos = origin + dir * t;
-        let uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
-        if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) {
+        let win_uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
+        if (any(win_uvw <= vec3<f32>(0.0)) || any(win_uvw >= vec3<f32>(1.0))) {
             break;
         }
-        let edge_fade = voxel_edge_fade(uvw);
+        let edge = voxel_edge_margin(win_uvw);
+        let edge_fade = smoothstep(0.0, 0.12, edge);
+        // Clamp mip LOD near active-window border so trilinear taps never bleed across the toroidal wrap seam
+        let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));
+        let mip = min(clamp(log2(max(1.0, diameter * inv_voxel_size)), 0.0, 5.0), max_safe_mip);
         let dt = max(voxel_size * step_mult, diameter * step_mult);
-        let samp = textureSampleLevel(t_voxel, s_linear, uvw, mip);
+        let tor_uvw = pos * inv_extent;
+        let samp = textureSampleLevel(t_voxel, s_voxel, tor_uvw, mip);
         // Beer-Lambert step-size opacity correction: alpha_corr = 1 - (1 - a)^(dt / diameter)
         let ratio = dt / diameter;
         let a_raw = clamp(samp.a, 0.0, 0.999) * edge_fade;
@@ -203,7 +211,7 @@ fn trace_sun_visibility(
 ) -> f32 {
     let inv_extent = 1.0 / extent;
     let start_uvw = (origin - voxel_center) * inv_extent + vec3<f32>(0.5);
-    if (any(start_uvw < vec3<f32>(0.0)) || any(start_uvw > vec3<f32>(1.0))) {
+    if (any(start_uvw <= vec3<f32>(0.0)) || any(start_uvw >= vec3<f32>(1.0))) {
         return 1.0;
     }
     let start_fade = voxel_edge_fade(start_uvw);
@@ -213,10 +221,13 @@ fn trace_sun_visibility(
     for (var s = 0; s < 10; s = s + 1) {
         if (t >= max_t || occ >= 0.96) { break; }
         let pos = origin + sun_dir * t;
-        let uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
-        if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { break; }
-        let mip = clamp(0.4 + f32(s) * 0.14, 0.0, 2.0);
-        let a = clamp(textureSampleLevel(t_voxel, s_linear, uvw, mip).a, 0.0, 1.0);
+        let win_uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
+        if (any(win_uvw <= vec3<f32>(0.0)) || any(win_uvw >= vec3<f32>(1.0))) { break; }
+        let edge = voxel_edge_margin(win_uvw);
+        let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));
+        let mip = min(clamp(0.4 + f32(s) * 0.14, 0.0, 2.0), max_safe_mip);
+        let tor_uvw = pos * inv_extent;
+        let a = clamp(textureSampleLevel(t_voxel, s_voxel, tor_uvw, mip).a, 0.0, 1.0);
         occ = occ + (1.0 - occ) * min(1.0, a * 1.35);
         t = t + voxel_size * (0.95 + f32(s) * 0.18);
     }
@@ -502,7 +513,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ssr_steps = 20;
         let base_step = max_ray_dist / f32(ssr_steps);
         var prev_t = 0.0;
-        var curr_t = base_step * (0.30 + 0.45 * jitter);
+        var curr_t = base_step * (0.35 + 0.30 * jitter);
         var hit_uv = vec2<f32>(0.0);
         var found = false;
 
@@ -529,7 +540,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                             let fine_lin_z = linearize_depth(fine_d);
                             let delta_z = ray_lin_z - fine_lin_z;
                             let step_len = max(curr_t - prev_t, base_step * 0.5);
-                            let bracket_thick = max(eff_ssr_thick * 2.0, step_len * 1.15);
+                            let bracket_thick = max(eff_ssr_thick * 2.5, step_len * 1.35);
                             if (delta_z >= 0.0 && delta_z < bracket_thick) {
                                 // 4-iteration binary search refinement between prev_t and curr_t
                                 var lo = prev_t;
@@ -578,7 +589,8 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Fade out rays reflecting back toward the camera (dot(R, V) > 0)
             let cam_fade = 1.0 - smoothstep(0.25, 0.75, dot(R, V));
             let rough_fade = 1.0 - smoothstep(ssr_max_r * 0.45, ssr_max_r, rough);
-            ssr_conf = clamp(border_fade * cam_fade * rough_fade, 0.0, 1.0);
+            let grazing_fade = smoothstep(0.05, 0.22, NoV);
+            ssr_conf = clamp(border_fade * cam_fade * rough_fade * grazing_fade, 0.0, 1.0);
         }
     }
 

@@ -114,10 +114,14 @@ fn voxel_transmittance(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, voxel_size
     for (var s = 0; s < 12; s = s + 1) {
         if (t >= max_t || occ >= 0.96) { break; }
         let pos = origin + dir * t;
-        let uvw = (pos - center) * inv_extent + vec3<f32>(0.5);
-        if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { break; }
-        let mip = select(0.0, 0.5, s >= 4);
-        let a = clamp(textureSampleLevel(t_prev_voxel, s_linear, uvw, mip).a, 0.0, 1.0);
+        let win_uvw = (pos - center) * inv_extent + vec3<f32>(0.5);
+        if (any(win_uvw <= vec3<f32>(0.0)) || any(win_uvw >= vec3<f32>(1.0))) { break; }
+        let edge = min(min(min(win_uvw.x, 1.0 - win_uvw.x), min(win_uvw.y, 1.0 - win_uvw.y)), min(win_uvw.z, 1.0 - win_uvw.z));
+        let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));
+        let mip = min(select(0.0, 0.5, s >= 4), max_safe_mip);
+        // World-locked toroidal UVW (Repeat sampler) stays 100% aligned even when origin_cell slides.
+        let tor_uvw = pos * inv_extent;
+        let a = clamp(textureSampleLevel(t_prev_voxel, s_linear, tor_uvw, mip).a, 0.0, 1.0);
         // Thin voxelized shells (< 1 voxel) still block: opacity-conservative weight.
         occ = occ + (1.0 - occ) * min(1.0, a * 1.40);
         t = t + voxel_size * (0.95 + f32(s) * 0.14);
@@ -132,8 +136,15 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let extent = max(u.gi_params1.x, 1e-3);
     let voxel_size = extent / VOXEL_DIM;
     let center = u.gi_params3.yzw;
-    let uvw = (vec3<f32>(gid) + vec3<f32>(0.5)) / VOXEL_DIM;
-    let wp = center + (uvw - vec3<f32>(0.5)) * extent;
+    // World-locked toroidal mapping: each texel gid writes the unique world cell wc in [origin_cell, origin_cell + 64)
+    // with (wc & 63) == gid, keeping all mip levels (0..5) 100% phase-invariant as the camera moves.
+    let world_min = center - vec3<f32>(extent * 0.5);
+    let origin_cell = vec3<i32>(round(world_min / voxel_size));
+    let off_x = (gid.x - bitcast<u32>(origin_cell.x)) & 63u;
+    let off_y = (gid.y - bitcast<u32>(origin_cell.y)) & 63u;
+    let off_z = (gid.z - bitcast<u32>(origin_cell.z)) & 63u;
+    let wc = origin_cell + vec3<i32>(i32(off_x), i32(off_y), i32(off_z));
+    let wp = (vec3<f32>(wc) + vec3<f32>(0.5)) * voxel_size;
 
     var acc_rad = vec3<f32>(0.0);
     var acc_alpha = 0.0;

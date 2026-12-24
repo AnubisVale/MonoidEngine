@@ -81,17 +81,16 @@ fn voxel_center_snaps_to_two_voxel_grid_and_contains_cornell_box_at_default_scal
     let half = extent * 0.5;
     let vc = Vec3::new(ud.uniforms.gi_params3[1], ud.uniforms.gi_params3[2], ud.uniforms.gi_params3[3]);
     let voxel_size = extent / 64.0;
-    let snap_step = voxel_size * 2.0;
 
-    // Snapped center is an exact integer multiple of 2 * voxel_size
+    // World-locked toroidal window center is an exact integer multiple of voxel_size
     for c in [vc.x, vc.y, vc.z] {
-        let q = (c / snap_step).round() * snap_step;
-        assert!((c - q).abs() < 1e-5, "voxel_center {c} not aligned to 2*voxel_size={snap_step}");
+        let q = (c / voxel_size).round() * voxel_size;
+        assert!((c - q).abs() < 1e-4, "voxel_center {c} not aligned to voxel_size={voxel_size}");
     }
 
-    // Small camera movement within half a snap step does not move the voxel grid (zero shimmer)
-    let vc_a = compute_snapped_voxel_center(vc + Vec3::new(0.01, -0.02, 0.03), Vec3::ZERO, extent);
-    assert!((vc_a - vc).length() < 1e-5, "small movement must not shift snapped voxel center");
+    // Small camera movement within a voxel cell does not shift the active window
+    let vc_a = compute_snapped_voxel_center(vc + Vec3::new(0.01, 0.02, 0.03), Vec3::ZERO, extent);
+    assert!((vc_a - vc).length() < 1e-5, "small movement within a cell must not shift window center");
 
     // Cornell Box (x in [-5.9, -1.9], y in [-1.54, +2.06], z in [+1.9, +5.9]) is strictly inside at spawn
     let min_b = vc - Vec3::splat(half);

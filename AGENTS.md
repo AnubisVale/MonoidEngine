@@ -295,11 +295,15 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
   `GlobalIllumination::gi_scale` (clamped to `[1e-3, 1e3]`), and passed in `gi_params4.z`.
 - `near` and `far` scale with `gi_scale` so the `far / near` 32-bit depth precision ratio stays constant
   across all scales (`linearize_depth` and bilateral upsampling use a `1e-5` floor).
-- **VXGI & VXR** scale `voxel_world_extent` (default `28.0 m`, range `2.0..128.0 m`) by `gi_scale` and
-  bias `voxel_center` (`gi_params3.yzw`) forward by `+0.22 * eff_extent` along camera forward before
-  snapping to `2 * voxel_size` increments (`compute_snapped_voxel_center(eye, fwd, eff_extent)`). At
-  `1.0×` scale this gives ~20.2 m forward reach and ~7.8 m behind with zero voxel swimming and a smooth
-  10% boundary fade.
+- **VXGI & VXR (World-Locked Toroidal Voxel Grid & Mip Pyramid):** scale `voxel_world_extent` (default
+  `28.0 m`, range `2.0..128.0 m`) by `gi_scale` and bias the active 64³ window `[origin_cell, origin_cell + 64)`
+  forward by `+0.22 * eff_extent` along camera forward (`compute_voxel_origin_cell` /
+  `compute_snapped_voxel_center`, sliding smoothly in 1-voxel increments). Every mip-0 texel `tid` maps
+  bijectively to its world cell `wc = origin_cell + ((tid - origin_cell) & 63)`, and every mip level
+  `m ∈ 0..5` maps `(wc >> m) & ((64 >> m) - 1)` so **all 6 mip levels stay 100% phase-invariant as the
+  player walks or rotates (zero ~1 m lighting pops)**. Sampling uses a dedicated `AddressMode::Repeat`
+  3D sampler (`s_voxel`, binding 10 in `gi_resolve.wgsl`) at `tor_uvw = pos / eff_extent`, guarded by a
+  smooth 12% active-window border fade and `max_safe_mip` LOD clamp to prevent wrap-seam bleed.
 - **SSGI & SSR** scale world-space radii/thicknesses by `gi_scale` AND floor normal biases / thicknesses
   against the local world-space pixel footprint `pixel_world = 2 * view_z * tan(fov_y / 2) / screen_h`.
 - All 17 `GlobalIllumination` fields (including `vox_extent` default `28.0`, `gtgi_int` default `1.5`,

@@ -94,20 +94,62 @@ pub fn compute_effective_gi_scale(player_scale: f32, gi: &GlobalIllumination) ->
     base.clamp(1e-3, 1e3)
 }
 
-/// Bias the 3D VXGI/VXR voxel volume slightly forward along camera look direction (+0.22 * eff_extent)
-/// and snap its center to 2-voxel world increments. This maximizes visible forward GI reach (~0.72 * extent
-/// ahead of the camera, ~0.28 * extent behind) while keeping every voxel pinned to world coordinates
-/// (zero voxel shimmering/swimming as the player moves or turns).
+/// Compute the integer world-space minimum voxel cell `origin_cell` for the active 64^3 toroidal window
+/// `[origin_cell, origin_cell + 64)`. Moves smoothly in 1-voxel increments while every interior voxel
+/// and every mip level (0..5) stays 100% locked to world coordinates (zero mip-phase popping).
+#[inline]
+pub fn compute_voxel_origin_cell(eye: Vec3, fwd: Vec3, eff_extent: f32) -> [i32; 3] {
+    let voxel_size = (eff_extent / VOXEL_DIM as f32).max(1e-5);
+    let target = eye + fwd.normalize_or_zero() * (eff_extent * 0.22);
+    let desired_min = target - Vec3::splat(eff_extent * 0.5);
+    [
+        (desired_min.x / voxel_size).floor() as i32,
+        (desired_min.y / voxel_size).floor() as i32,
+        (desired_min.z / voxel_size).floor() as i32,
+    ]
+}
+
+/// Center of the active world-locked toroidal voxel window `[origin_cell, origin_cell + 64)`.
+/// Exact integer cell alignment: `world_min = voxel_center - 0.5 * eff_extent = origin_cell * voxel_size`.
 #[inline]
 pub fn compute_snapped_voxel_center(eye: Vec3, fwd: Vec3, eff_extent: f32) -> Vec3 {
     let voxel_size = (eff_extent / VOXEL_DIM as f32).max(1e-5);
-    let snap = voxel_size * 2.0;
-    let target = eye + fwd.normalize_or_zero() * (eff_extent * 0.22);
+    let origin = compute_voxel_origin_cell(eye, fwd, eff_extent);
+    let half_dim = (VOXEL_DIM / 2) as f32;
     Vec3::new(
-        (target.x / snap).round() * snap,
-        (target.y / snap).round() * snap,
-        (target.z / snap).round() * snap,
+        (origin[0] as f32 + half_dim) * voxel_size,
+        (origin[1] as f32 + half_dim) * voxel_size,
+        (origin[2] as f32 + half_dim) * voxel_size,
     )
+}
+
+/// Bijection mapping a toroidal mip-0 storage texel `tid in [0, 64)^3` to its unique world-space
+/// integer cell `wc in [origin_cell, origin_cell + 64)` such that `(wc as u32) & 63 == tid`.
+#[inline]
+pub fn toroidal_texel_to_world_cell(tid: [u32; 3], origin_cell: [i32; 3]) -> [i32; 3] {
+    let mask = VOXEL_DIM - 1;
+    let map = |t: u32, o: i32| -> i32 {
+        let off = t.wrapping_sub(o as u32) & mask;
+        o.wrapping_add(off as i32)
+    };
+    [
+        map(tid[0], origin_cell[0]),
+        map(tid[1], origin_cell[1]),
+        map(tid[2], origin_cell[2]),
+    ]
+}
+
+/// World-locked toroidal texel index for world cell `wc` at mip level `mip` (`0..VOXEL_MIPS`).
+/// Invariant to `origin_cell`: child `(wc >> (m-1)) & (2*dim - 1)` always maps to `2 * tid + {0, 1}`.
+#[inline]
+pub fn world_cell_to_toroidal_mip_texel(wc: [i32; 3], mip: u32) -> [u32; 3] {
+    let dim = VOXEL_DIM >> mip;
+    let mask = dim - 1;
+    [
+        ((wc[0] >> mip) as u32) & mask,
+        ((wc[1] >> mip) as u32) & mask,
+        ((wc[2] >> mip) as u32) & mask,
+    ]
 }
 
 /// Build the GPU uniform block from the ECS snapshot (Camera, DirectionalLights, Skybox, GlobalIllumination).
