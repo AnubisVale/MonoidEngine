@@ -28,6 +28,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
     long handle;
     SurfaceView surfaceView;
     TextView hud;
+    TextView modeBtn;
+    int lastMode = -1;
+    static final String[] MODE_LABELS = { "WALK", "FLY", "NOCLIP", "0G" };
     HandlerThread renderThread;
     Handler renderHandler;
     AlertDialog activeKeyboardDialog;
@@ -77,6 +80,45 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
         FrameLayout.LayoutParams jp = new FrameLayout.LayoutParams(dp(136), dp(136), Gravity.BOTTOM | Gravity.START);
         jp.setMargins(dp(20), 0, 0, dp(28));
         root.addView(joystick, jp);
+
+        TextView jumpBtn = new TextView(this);
+        jumpBtn.setText("JUMP");
+        jumpBtn.setTextColor(0xFFE8EEF7);
+        jumpBtn.setTextSize(13);
+        jumpBtn.setGravity(Gravity.CENTER);
+        jumpBtn.setBackground(pill(0xB81C2636, dp(32)));
+        jumpBtn.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    v.setAlpha(0.7f);
+                    if (handle != 0) NativeBridge.nativeOnJump(handle);
+                    return true;
+                } else if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    v.setAlpha(1.0f);
+                    return true;
+                }
+                return true;
+            }
+        });
+        FrameLayout.LayoutParams jbp = new FrameLayout.LayoutParams(dp(72), dp(64), Gravity.BOTTOM | Gravity.END);
+        jbp.setMargins(0, 0, dp(20), dp(36));
+        root.addView(jumpBtn, jbp);
+
+        modeBtn = new TextView(this);
+        modeBtn.setText("WALK");
+        modeBtn.setTextColor(0xFFD8E6FF);
+        modeBtn.setTextSize(11);
+        modeBtn.setGravity(Gravity.CENTER);
+        modeBtn.setBackground(pill(0xB0141820, dp(18)));
+        modeBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        modeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (handle != 0) NativeBridge.nativeOnCycleMode(handle);
+            }
+        });
+        FrameLayout.LayoutParams mbp = new FrameLayout.LayoutParams(dp(72), dp(36), Gravity.BOTTOM | Gravity.END);
+        mbp.setMargins(0, 0, dp(20), dp(108));
+        root.addView(modeBtn, mbp);
 
         setContentView(root);
         hideSystemUi();
@@ -275,6 +317,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ch
         if (surfaceReady) renderHandler.post(frameRunnable);
         if (handle != 0) {
             hud.setText(NativeBridge.nativeGetBackendInfo(handle));
+            int m = NativeBridge.nativeGetLocomotionMode(handle);
+            if (m != lastMode && m >= 0 && m < MODE_LABELS.length) {
+                lastMode = m;
+                modeBtn.setText(MODE_LABELS[m]);
+            }
             String kbdReq = NativeBridge.nativePollKeyboardRequest(handle);
             if (kbdReq != null && !kbdReq.isEmpty()) {
                 showFieldKeyboardDialog(kbdReq);

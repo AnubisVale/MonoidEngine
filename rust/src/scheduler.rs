@@ -7,8 +7,9 @@
 //!   one node at a time, each fanned out across the pool (zero cross-system race surface).
 //! * `TempWriteBuffers<T>` / `CommandBuffers`: opt-in, cache-line-aligned per-worker output buffers flushed
 //!   deterministically at the end of a node.
-use crate::ecs::{button_morph_system, button_raycast_system, character_controller_system, input_ingest_system,
+use crate::ecs::{button_morph_system, button_raycast_system, character_controller_system_ex, input_ingest_system,
     spinner_system, transform_matrix_system, Entity, World};
+use crate::locomotion::locomotion_system;
 use crate::input_state::InputFrame;
 use crate::tap_queue::Ray;
 use crate::ui::{ui_layout_system, ui_pointer_system, PointerEvent};
@@ -258,6 +259,8 @@ impl ComponentMask {
     pub const STRUCTURAL: ComponentMask = ComponentMask(1 << 6);
     pub const PARENTING: ComponentMask = ComponentMask(1 << 7);
     pub const UI: ComponentMask = ComponentMask(1 << 8);
+    pub const PHYSICS: ComponentMask = ComponentMask(1 << 9);
+    pub const LOCOMOTION: ComponentMask = ComponentMask(1 << 10);
     pub const fn union(self, o: ComponentMask) -> ComponentMask { ComponentMask(self.0 | o.0) }
     pub const fn intersects(self, o: ComponentMask) -> bool { self.0 & o.0 != 0 }
 }
@@ -295,6 +298,7 @@ pub fn conflicts(a: &SystemAccess, b: &SystemAccess) -> bool {
 pub enum SystemId {
     InputIngest,
     CharacterController,
+    Locomotion,
     Spinner,
     ButtonRaycast,
     ButtonMorph,
@@ -368,6 +372,7 @@ impl Scheduler {
         Scheduler::build(vec![
             (SystemId::InputIngest, "input_ingest", SystemAccess::new(M(0), M::USER_INPUT)),
             (SystemId::CharacterController, "character_controller", SystemAccess::new(M::USER_INPUT, M::CHARACTER_CONTROLLER | M::USER_INPUT | M::TRANSFORM)),
+            (SystemId::Locomotion, "locomotion", SystemAccess::new(M::USER_INPUT | M::PHYSICS | M::PARENTING, M::LOCOMOTION | M::USER_INPUT | M::TRANSFORM | M::CHARACTER_CONTROLLER)),
             (SystemId::Spinner, "spinner", SystemAccess::new(M::SPINNER, M::TRANSFORM)),
             (SystemId::ButtonRaycast, "button_raycast", SystemAccess::new(M::TRANSFORM, M::BUTTON)),
             (SystemId::ButtonMorph, "button_morph", SystemAccess::new(M(0), M::BUTTON)),
@@ -384,7 +389,8 @@ impl Scheduler {
         for &i in &self.exec_order {
             match self.ids[i] {
                 SystemId::InputIngest => input_ingest_system(&ctx.input, &mut world.inputs),
-                SystemId::CharacterController => character_controller_system(ctx.dt, pool, &mut world.controllers, &mut world.inputs, &mut world.transforms),
+                SystemId::CharacterController => character_controller_system_ex(ctx.dt, pool, &mut world.controllers, &mut world.inputs, &mut world.transforms, Some(&world.locomotions)),
+                SystemId::Locomotion => locomotion_system(ctx.dt, world),
                 SystemId::Spinner => spinner_system(ctx.dt, pool, &world.spinners, &mut world.transforms),
                 SystemId::ButtonRaycast => {
                     if !ctx.rays.is_empty() {

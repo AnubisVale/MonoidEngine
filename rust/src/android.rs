@@ -109,6 +109,25 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeResetPlayer(_e: J
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeOnJump(_e: JNIEnv, _c: JClass, h: jlong) {
+    with(h, (), |m| m.lock().unwrap_or_else(|p| p.into_inner()).engine.input.request_jump())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeOnCycleMode(_e: JNIEnv, _c: JClass, h: jlong) {
+    with(h, (), |m| m.lock().unwrap_or_else(|p| p.into_inner()).engine.input.request_cycle_mode())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeGetLocomotionMode(_e: JNIEnv, _c: JClass, h: jlong) -> jint {
+    with(h, 0, |m| {
+        let a = &mut *m.lock().unwrap_or_else(|p| p.into_inner());
+        a.engine.consumer.update();
+        a.engine.consumer.read().locomotion_mode as jint
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeSetPaused(_e: JNIEnv, _c: JClass, h: jlong, paused: jboolean) {
     with(h, (), |m| m.lock().unwrap_or_else(|p| p.into_inner()).engine.set_paused(paused != 0))
 }

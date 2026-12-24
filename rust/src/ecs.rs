@@ -438,6 +438,12 @@ pub struct World {
     pub skyboxes: crate::scene::SkyboxStore,
     pub cameras: crate::scene::CameraStore,
     pub gi: crate::scene::GlobalIlluminationStore,
+    // v17 explicit physics & locomotion components (sparse-set SoA)
+    pub box_colliders: crate::physics::BoxColliderStore,
+    pub sphere_colliders: crate::physics::SphereColliderStore,
+    pub capsule_colliders: crate::physics::CapsuleColliderStore,
+    pub locomotions: crate::locomotion::LocomotionControllerStore,
+    pub physics_scratch: crate::physics::PhysicsScratch,
     pub main_cube: Entity,
     pub key_light: Entity,
     pub skybox: Entity,
@@ -468,14 +474,16 @@ impl World {
         self.ui_buttons.remove(e);
         self.ui_draggables.remove(e);
         self.ui_scroll_views.remove(e);
-        self.ui_draggables.remove(e);
-        self.ui_scroll_views.remove(e);
         self.names.remove(e);
         self.materials.remove(e);
         self.lights.remove(e);
         self.skyboxes.remove(e);
         self.cameras.remove(e);
         self.gi.remove(e);
+        self.box_colliders.remove(e);
+        self.sphere_colliders.remove(e);
+        self.capsule_colliders.remove(e);
+        self.locomotions.remove(e);
         if had_t { self.spinners.relink(&self.transforms); self.buttons.relink(&self.transforms); self.renderables.relink(&self.transforms); }
         if had_t || had_i { self.controllers.relink(&self.transforms, &self.inputs); }
         true
@@ -768,6 +776,8 @@ impl Default for World {
             ui_sliders: UISliderStore::default(), ui_buttons: UIButtonStore::default(),
             ui_draggables: UIDraggableStore::default(), ui_scroll_views: UIScrollViewStore::default(),
             materials: Default::default(), lights: Default::default(), skyboxes: Default::default(), cameras: Default::default(), gi: Default::default(),
+            box_colliders: Default::default(), sphere_colliders: Default::default(), capsule_colliders: Default::default(),
+            locomotions: Default::default(), physics_scratch: crate::physics::PhysicsScratch::new(),
             main_cube: Entity::INVALID, key_light: Entity::INVALID, skybox: Entity::INVALID, gi_entity: Entity::INVALID,
             ui_pointer: UiPointerState::default(),
             names: NameStore::default(), inspector: InspectorState::default(),
@@ -784,6 +794,10 @@ pub struct UserInputStore {
     pub dense_entities: Vec<u32>,
     pub move_axes: Vec<Vec2>,
     pub look_delta: Vec<Vec2>,
+    pub jump: Vec<bool>,
+    pub sprint: Vec<bool>,
+    pub vertical: Vec<f32>,
+    pub cycle_mode: Vec<bool>,
 }
 
 impl UserInputStore {
@@ -797,6 +811,10 @@ impl UserInputStore {
         self.dense_entities.push(e.index);
         self.move_axes.push(Vec2::ZERO);
         self.look_delta.push(Vec2::ZERO);
+        self.jump.push(false);
+        self.sprint.push(false);
+        self.vertical.push(0.0);
+        self.cycle_mode.push(false);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
         let d = match self.dense_of(e) { Some(d) => d, None => return false };
@@ -805,17 +823,25 @@ impl UserInputStore {
         self.dense_entities.swap_remove(d);
         self.move_axes.swap_remove(d);
         self.look_delta.swap_remove(d);
+        self.jump.swap_remove(d);
+        self.sprint.swap_remove(d);
+        self.vertical.swap_remove(d);
+        self.cycle_mode.swap_remove(d);
         if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
         true
     }
 }
 
 /// Copy the platform input frame into every entity with a UserInput component.
-/// Look deltas accumulate until the controller consumes them.
+/// Look deltas accumulate until the controller consumes them; edge buttons latch until consumed.
 pub fn input_ingest_system(frame: &InputFrame, inputs: &mut UserInputStore) {
     for i in 0..inputs.len() {
         inputs.move_axes[i] = frame.move_axes;
         inputs.look_delta[i] += frame.look_delta;
+        inputs.jump[i] |= frame.jump;
+        inputs.sprint[i] = frame.sprint;
+        inputs.vertical[i] = frame.vertical;
+        inputs.cycle_mode[i] |= frame.cycle_mode;
     }
 }
 
@@ -896,13 +922,27 @@ impl CharacterControllerStore {
 }
 
 /// Free-fly character controller (no gravity): look -> orientation, move along the view direction.
-/// Each controller owns its transform and input slots, so parallel chunks write disjoint data.
+/// Kept with its original signature for standalone / backward-compatible callers without LocomotionController.
 pub fn character_controller_system(
     dt: f32,
     pool: &BatchPool,
     c: &mut CharacterControllerStore,
     inputs: &mut UserInputStore,
     transforms: &mut TransformStore,
+) {
+    character_controller_system_ex(dt, pool, c, inputs, transforms, None);
+}
+
+/// Character controller system that cooperates with `LocomotionControllerStore`:
+/// entities that also have a `LocomotionController` update look orientation (`yaw`/`pitch`/`rot`) here
+/// while delegating movement, gravity, jumping, and collision to `locomotion_system`.
+pub fn character_controller_system_ex(
+    dt: f32,
+    pool: &BatchPool,
+    c: &mut CharacterControllerStore,
+    inputs: &mut UserInputStore,
+    transforms: &mut TransformStore,
+    locomotions: Option<&crate::locomotion::LocomotionControllerStore>,
 ) {
     let n = c.len();
     if n == 0 { return; }
@@ -912,14 +952,16 @@ pub fn character_controller_system(
     let rot_ptr = SendPtr(transforms.rot.as_mut_ptr());
     let look_ptr = SendPtr(inputs.look_delta.as_mut_ptr());
     let axes: &[Vec2] = &inputs.move_axes;
-    let CharacterControllerStore { transform_dense, input_dense, yaw, pitch, move_speed, look_sensitivity, velocity, .. } = c;
+    let CharacterControllerStore { dense_entities, transform_dense, input_dense, yaw, pitch, move_speed, look_sensitivity, velocity, .. } = c;
     let yaw_p = SendPtr(yaw.as_mut_ptr());
     let pitch_p = SendPtr(pitch.as_mut_ptr());
     let vel_p = SendPtr(velocity.as_mut_ptr());
+    let de: &[u32] = dense_entities;
     let td: &[u32] = transform_dense;
     let id: &[u32] = input_dense;
     let sp: &[f32] = move_speed;
     let ls: &[f32] = look_sensitivity;
+    let loco_sparse: &[u32] = locomotions.map(|l| l.sparse.as_slice()).unwrap_or(&[]);
 
     pool.parallel_for_batches(n, BATCH_SIZE, &|_worker, range| {
         for i in range {
@@ -935,6 +977,7 @@ pub fn character_controller_system(
                 };
                 (axes[idi], look)
             } else { (Vec2::ZERO, Vec2::ZERO) };
+            let has_loco = sparse_lookup(loco_sparse, de[i]).is_some();
             // SAFETY: disjoint batch ranges over controller columns.
             unsafe {
                 let y = &mut *yaw_p.get().add(i);
@@ -944,17 +987,23 @@ pub fn character_controller_system(
                 let np = *p + look.y * ls[i];
                 *p = if np.is_nan() { *p } else { np.clamp(MIN_PITCH, MAX_PITCH) };
                 let rot = Quat::from_euler(EulerRot::YXZ, *y, *p, 0.0);
-                let forward = rot * Vec3::NEG_Z;
-                let right = rot * Vec3::X;
-                if axes_v.length_squared() > 1.0 { axes_v = axes_v.normalize(); }
-                let wish = forward * axes_v.y + right * axes_v.x;
-                let v = Vec3A::from(wish * sp[i]);
-                *vel_p.get().add(i) = v;
                 let t = td[i];
-                if t != NONE && (t as usize) < tlen {
-                    // SAFETY: each transform slot is owned by exactly one controller.
-                    *rot_ptr.get().add(t as usize) = rot;
-                    *pos_ptr.get().add(t as usize) += v * dt;
+                if has_loco {
+                    if t != NONE && (t as usize) < tlen {
+                        *rot_ptr.get().add(t as usize) = rot;
+                    }
+                } else {
+                    let forward = rot * Vec3::NEG_Z;
+                    let right = rot * Vec3::X;
+                    if axes_v.length_squared() > 1.0 { axes_v = axes_v.normalize(); }
+                    let wish = forward * axes_v.y + right * axes_v.x;
+                    let v = Vec3A::from(wish * sp[i]);
+                    *vel_p.get().add(i) = v;
+                    if t != NONE && (t as usize) < tlen {
+                        // SAFETY: each transform slot is owned by exactly one controller.
+                        *rot_ptr.get().add(t as usize) = rot;
+                        *pos_ptr.get().add(t as usize) += v * dt;
+                    }
                 }
             }
         }

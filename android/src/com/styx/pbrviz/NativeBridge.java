@@ -22,4 +22,7 @@ public final class NativeBridge {
     public static native String nativePollKeyboardRequest(long h);
     public static native void nativeSubmitFieldEdit(long h, int entityIdx, int entityGen, int component, int fieldIdx, boolean isInt, float floatVal, int intVal);
     public static native void nativeSetPaused(long h, boolean paused);
+    public static native void nativeOnJump(long h);
+    public static native void nativeOnCycleMode(long h);
+    public static native int nativeGetLocomotionMode(long h);
 }

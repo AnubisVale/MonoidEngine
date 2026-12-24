@@ -96,6 +96,10 @@ pub enum ComponentKind {
     GlobalIllumination = 13,
     UIDraggable = 14,
     UIScrollView = 15,
+    LocomotionController = 16,
+    BoxCollider = 17,
+    SphereCollider = 18,
+    CapsuleCollider = 19,
 }
 
 impl ComponentKind {
@@ -117,6 +121,10 @@ impl ComponentKind {
             13 => Some(Self::GlobalIllumination),
             14 => Some(Self::UIDraggable),
             15 => Some(Self::UIScrollView),
+            16 => Some(Self::LocomotionController),
+            17 => Some(Self::BoxCollider),
+            18 => Some(Self::SphereCollider),
+            19 => Some(Self::CapsuleCollider),
             _ => None,
         }
     }
@@ -138,6 +146,10 @@ impl ComponentKind {
             Self::GlobalIllumination => "GlobalIllumination",
             Self::UIDraggable => "UIDraggable",
             Self::UIScrollView => "UIScrollView",
+            Self::LocomotionController => "Locomotion",
+            Self::BoxCollider => "BoxCollider",
+            Self::SphereCollider => "SphereCollider",
+            Self::CapsuleCollider => "CapsuleCollider",
         }
     }
 }
@@ -276,6 +288,53 @@ pub fn field_meta(component: ComponentKind, field_idx: u8) -> Option<(&'static s
         (ComponentKind::GlobalIllumination, 0) => Some(("enabled", FieldKind::Int, true)),
         (ComponentKind::GlobalIllumination, i) if (i as usize) < GI_FIELDS.len() => Some((GI_FIELDS[i as usize], FieldKind::Float, true)),
         (ComponentKind::Skybox, i) if (i as usize) < SKY_FIELDS.len() => Some((SKY_FIELDS[i as usize], FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 0) => Some(("mode", FieldKind::Int, true)),
+        (ComponentKind::LocomotionController, 1) => Some(("grav_x", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 2) => Some(("grav_y", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 3) => Some(("grav_z", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 4) => Some(("grav_scale", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 5) => Some(("walk_spd", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 6) => Some(("sprint_mul", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 7) => Some(("gnd_accel", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 8) => Some(("gnd_fric", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 9) => Some(("air_accel", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 10) => Some(("air_drag", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 11) => Some(("jump_spd", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 12) => Some(("coyote_s", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 13) => Some(("jbuf_s", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 14) => Some(("slope_deg", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 15) => Some(("step_h", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 16) => Some(("fly_spd", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 17) => Some(("fly_accel", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 18) => Some(("fly_drag", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 19) => Some(("vel_x", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 20) => Some(("vel_y", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 21) => Some(("vel_z", FieldKind::Float, true)),
+        (ComponentKind::LocomotionController, 22) => Some(("grounded", FieldKind::Int, false)),
+        (ComponentKind::BoxCollider, 0) => Some(("cen_x", FieldKind::Float, true)),
+        (ComponentKind::BoxCollider, 1) => Some(("cen_y", FieldKind::Float, true)),
+        (ComponentKind::BoxCollider, 2) => Some(("cen_z", FieldKind::Float, true)),
+        (ComponentKind::BoxCollider, 3) => Some(("ext_x", FieldKind::Float, true)),
+        (ComponentKind::BoxCollider, 4) => Some(("ext_y", FieldKind::Float, true)),
+        (ComponentKind::BoxCollider, 5) => Some(("ext_z", FieldKind::Float, true)),
+        (ComponentKind::BoxCollider, 6) => Some(("trigger", FieldKind::Int, true)),
+        (ComponentKind::BoxCollider, 7) => Some(("enabled", FieldKind::Int, true)),
+        (ComponentKind::BoxCollider, 8) => Some(("layer", FieldKind::Int, true)),
+        (ComponentKind::SphereCollider, 0) => Some(("cen_x", FieldKind::Float, true)),
+        (ComponentKind::SphereCollider, 1) => Some(("cen_y", FieldKind::Float, true)),
+        (ComponentKind::SphereCollider, 2) => Some(("cen_z", FieldKind::Float, true)),
+        (ComponentKind::SphereCollider, 3) => Some(("radius", FieldKind::Float, true)),
+        (ComponentKind::SphereCollider, 4) => Some(("trigger", FieldKind::Int, true)),
+        (ComponentKind::SphereCollider, 5) => Some(("enabled", FieldKind::Int, true)),
+        (ComponentKind::SphereCollider, 6) => Some(("layer", FieldKind::Int, true)),
+        (ComponentKind::CapsuleCollider, 0) => Some(("cen_x", FieldKind::Float, true)),
+        (ComponentKind::CapsuleCollider, 1) => Some(("cen_y", FieldKind::Float, true)),
+        (ComponentKind::CapsuleCollider, 2) => Some(("cen_z", FieldKind::Float, true)),
+        (ComponentKind::CapsuleCollider, 3) => Some(("radius", FieldKind::Float, true)),
+        (ComponentKind::CapsuleCollider, 4) => Some(("half_h", FieldKind::Float, true)),
+        (ComponentKind::CapsuleCollider, 5) => Some(("trigger", FieldKind::Int, true)),
+        (ComponentKind::CapsuleCollider, 6) => Some(("enabled", FieldKind::Int, true)),
+        (ComponentKind::CapsuleCollider, 7) => Some(("layer", FieldKind::Int, true)),
         _ => None,
     }
 }
@@ -447,6 +506,77 @@ pub fn read_field_value(world: &World, id: FieldId) -> Option<FieldValue> {
                 _ => None,
             }
         }
+        ComponentKind::LocomotionController => {
+            let l = world.locomotions.get(e)?;
+            match id.field_idx {
+                0 => Some(FieldValue::Int(l.mode as i32)),
+                1 => Some(FieldValue::Float(l.gravity[0])),
+                2 => Some(FieldValue::Float(l.gravity[1])),
+                3 => Some(FieldValue::Float(l.gravity[2])),
+                4 => Some(FieldValue::Float(l.gravity_scale)),
+                5 => Some(FieldValue::Float(l.walk_speed)),
+                6 => Some(FieldValue::Float(l.sprint_multiplier)),
+                7 => Some(FieldValue::Float(l.ground_accel)),
+                8 => Some(FieldValue::Float(l.ground_friction)),
+                9 => Some(FieldValue::Float(l.air_accel)),
+                10 => Some(FieldValue::Float(l.air_drag)),
+                11 => Some(FieldValue::Float(l.jump_speed)),
+                12 => Some(FieldValue::Float(l.coyote_time)),
+                13 => Some(FieldValue::Float(l.jump_buffer_time)),
+                14 => Some(FieldValue::Float(l.max_slope_deg)),
+                15 => Some(FieldValue::Float(l.step_height)),
+                16 => Some(FieldValue::Float(l.fly_speed)),
+                17 => Some(FieldValue::Float(l.fly_accel)),
+                18 => Some(FieldValue::Float(l.fly_drag)),
+                19 => Some(FieldValue::Float(l.velocity[0])),
+                20 => Some(FieldValue::Float(l.velocity[1])),
+                21 => Some(FieldValue::Float(l.velocity[2])),
+                22 => Some(FieldValue::Int(l.grounded as i32)),
+                _ => None,
+            }
+        }
+        ComponentKind::BoxCollider => {
+            let c = world.box_colliders.get(e)?;
+            match id.field_idx {
+                0 => Some(FieldValue::Float(c.center[0])),
+                1 => Some(FieldValue::Float(c.center[1])),
+                2 => Some(FieldValue::Float(c.center[2])),
+                3 => Some(FieldValue::Float(c.half_extents[0])),
+                4 => Some(FieldValue::Float(c.half_extents[1])),
+                5 => Some(FieldValue::Float(c.half_extents[2])),
+                6 => Some(FieldValue::Int(c.is_trigger as i32)),
+                7 => Some(FieldValue::Int(c.enabled as i32)),
+                8 => Some(FieldValue::Int(c.layer_mask as i32)),
+                _ => None,
+            }
+        }
+        ComponentKind::SphereCollider => {
+            let c = world.sphere_colliders.get(e)?;
+            match id.field_idx {
+                0 => Some(FieldValue::Float(c.center[0])),
+                1 => Some(FieldValue::Float(c.center[1])),
+                2 => Some(FieldValue::Float(c.center[2])),
+                3 => Some(FieldValue::Float(c.radius)),
+                4 => Some(FieldValue::Int(c.is_trigger as i32)),
+                5 => Some(FieldValue::Int(c.enabled as i32)),
+                6 => Some(FieldValue::Int(c.layer_mask as i32)),
+                _ => None,
+            }
+        }
+        ComponentKind::CapsuleCollider => {
+            let c = world.capsule_colliders.get(e)?;
+            match id.field_idx {
+                0 => Some(FieldValue::Float(c.center[0])),
+                1 => Some(FieldValue::Float(c.center[1])),
+                2 => Some(FieldValue::Float(c.center[2])),
+                3 => Some(FieldValue::Float(c.radius)),
+                4 => Some(FieldValue::Float(c.half_height)),
+                5 => Some(FieldValue::Int(c.is_trigger as i32)),
+                6 => Some(FieldValue::Int(c.enabled as i32)),
+                7 => Some(FieldValue::Int(c.layer_mask as i32)),
+                _ => None,
+            }
+        }
         ComponentKind::Renderable | ComponentKind::UserInput => None,
     }
 }
@@ -489,6 +619,10 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
     if world.gi.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::GlobalIllumination, 15); }
     if world.ui_draggables.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::UIDraggable, 4); }
     if world.ui_scroll_views.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::UIScrollView, 6); }
+    if world.locomotions.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::LocomotionController, 23); }
+    if world.box_colliders.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::BoxCollider, 9); }
+    if world.sphere_colliders.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::SphereCollider, 7); }
+    if world.capsule_colliders.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::CapsuleCollider, 8); }
     if world.renderables.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Renderable, 0); }
     if world.inputs.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::UserInput, 0); }
 
@@ -685,6 +819,84 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 _ => return false,
             }
             world.ui_scroll_views.insert(e, s);
+            true
+        }
+        ComponentKind::LocomotionController => {
+            let Some(mut l) = world.locomotions.get(e) else { return false };
+            match id.field_idx {
+                0 => l.mode = as_i32.clamp(0, 3) as u8,
+                1 => l.gravity[0] = as_f32.clamp(-100.0, 100.0),
+                2 => l.gravity[1] = as_f32.clamp(-100.0, 100.0),
+                3 => l.gravity[2] = as_f32.clamp(-100.0, 100.0),
+                4 => l.gravity_scale = as_f32.clamp(-10.0, 10.0),
+                5 => l.walk_speed = as_f32.clamp(0.0, 50.0),
+                6 => l.sprint_multiplier = as_f32.clamp(0.1, 10.0),
+                7 => l.ground_accel = as_f32.clamp(0.0, 200.0),
+                8 => l.ground_friction = as_f32.clamp(0.0, 100.0),
+                9 => l.air_accel = as_f32.clamp(0.0, 200.0),
+                10 => l.air_drag = as_f32.clamp(0.0, 50.0),
+                11 => l.jump_speed = as_f32.clamp(0.0, 50.0),
+                12 => l.coyote_time = as_f32.clamp(0.0, 2.0),
+                13 => l.jump_buffer_time = as_f32.clamp(0.0, 2.0),
+                14 => l.max_slope_deg = as_f32.clamp(0.0, 89.0),
+                15 => l.step_height = as_f32.clamp(0.0, 2.0),
+                16 => l.fly_speed = as_f32.clamp(0.0, 100.0),
+                17 => l.fly_accel = as_f32.clamp(0.0, 200.0),
+                18 => l.fly_drag = as_f32.clamp(0.0, 50.0),
+                19 => l.velocity[0] = as_f32.clamp(-200.0, 200.0),
+                20 => l.velocity[1] = as_f32.clamp(-200.0, 200.0),
+                21 => l.velocity[2] = as_f32.clamp(-200.0, 200.0),
+                _ => return false,
+            }
+            world.locomotions.insert(e, l);
+            true
+        }
+        ComponentKind::BoxCollider => {
+            let Some(mut c) = world.box_colliders.get(e) else { return false };
+            match id.field_idx {
+                0 => c.center[0] = as_f32.clamp(-1000.0, 1000.0),
+                1 => c.center[1] = as_f32.clamp(-1000.0, 1000.0),
+                2 => c.center[2] = as_f32.clamp(-1000.0, 1000.0),
+                3 => c.half_extents[0] = as_f32.clamp(0.001, 1000.0),
+                4 => c.half_extents[1] = as_f32.clamp(0.001, 1000.0),
+                5 => c.half_extents[2] = as_f32.clamp(0.001, 1000.0),
+                6 => c.is_trigger = as_i32 != 0,
+                7 => c.enabled = as_i32 != 0,
+                8 => c.layer_mask = as_i32 as u32,
+                _ => return false,
+            }
+            world.box_colliders.insert(e, c);
+            true
+        }
+        ComponentKind::SphereCollider => {
+            let Some(mut c) = world.sphere_colliders.get(e) else { return false };
+            match id.field_idx {
+                0 => c.center[0] = as_f32.clamp(-1000.0, 1000.0),
+                1 => c.center[1] = as_f32.clamp(-1000.0, 1000.0),
+                2 => c.center[2] = as_f32.clamp(-1000.0, 1000.0),
+                3 => c.radius = as_f32.clamp(0.001, 1000.0),
+                4 => c.is_trigger = as_i32 != 0,
+                5 => c.enabled = as_i32 != 0,
+                6 => c.layer_mask = as_i32 as u32,
+                _ => return false,
+            }
+            world.sphere_colliders.insert(e, c);
+            true
+        }
+        ComponentKind::CapsuleCollider => {
+            let Some(mut c) = world.capsule_colliders.get(e) else { return false };
+            match id.field_idx {
+                0 => c.center[0] = as_f32.clamp(-1000.0, 1000.0),
+                1 => c.center[1] = as_f32.clamp(-1000.0, 1000.0),
+                2 => c.center[2] = as_f32.clamp(-1000.0, 1000.0),
+                3 => c.radius = as_f32.clamp(0.001, 1000.0),
+                4 => c.half_height = as_f32.clamp(0.0, 1000.0),
+                5 => c.is_trigger = as_i32 != 0,
+                6 => c.enabled = as_i32 != 0,
+                7 => c.layer_mask = as_i32 as u32,
+                _ => return false,
+            }
+            world.capsule_colliders.insert(e, c);
             true
         }
         ComponentKind::Parenting | ComponentKind::Renderable | ComponentKind::UserInput => false,

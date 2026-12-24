@@ -12,6 +12,8 @@ pub mod font_sdf;
 pub mod ui;
 pub mod inspector;
 pub mod scene;
+pub mod physics;
+pub mod locomotion;
 
 #[cfg(target_os = "android")]
 mod android;

@@ -49,13 +49,14 @@ pub struct RenderSnapshot {
     pub light_count: u32,
     pub ui_instances: Vec<UiInstance>,
     pub ui_hit_targets: Vec<UiHitTarget>,
+    pub locomotion_mode: u8,
 }
 impl Default for RenderSnapshot {
     fn default() -> Self {
         RenderSnapshot {
             instances: Vec::with_capacity(64), tick_hz: 0.0, tick_count: 0, entity_count: 0, engine_tid: 0,
             camera: CameraSnapshot { pos: PLAYER_START, rot: Quat::IDENTITY, camera: Camera::default() },
-            skybox: Skybox::default(), gi: GlobalIllumination::default(), lights: [LightSnapshot::default(); MAX_LIGHTS], light_count: 0, ui_instances: Vec::with_capacity(256), ui_hit_targets: Vec::with_capacity(16),
+            skybox: Skybox::default(), gi: GlobalIllumination::default(), lights: [LightSnapshot::default(); MAX_LIGHTS], light_count: 0, ui_instances: Vec::with_capacity(256), ui_hit_targets: Vec::with_capacity(16), locomotion_mode: 0,
         }
     }
 }
@@ -146,6 +147,8 @@ pub struct SceneEntities {
 /// own local axis and orbits with the parent, and the free-fly player camera.
 pub fn spawn_scene(world: &mut World) -> SceneEntities {
     use crate::ecs::{Button, CharacterController, Spinner, Transform};
+    use crate::locomotion::LocomotionController;
+    use crate::physics::{BoxCollider, CapsuleCollider};
     // The rotating cube: origin, unit scale, oblique spin axis so every face catches the studio lights.
     let cube = world.spawn();
     world.insert_name(cube, "Main Cube");
@@ -155,6 +158,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_button(cube, Button::default());
     world.insert_renderable(cube, 0);
     world.materials.insert(cube, PbrMaterial::default());
+    world.box_colliders.insert(cube, BoxCollider::default());
     world.main_cube = cube;
     // Second cube: child of the main cube, offset in the parent's local space, spinning on its own axis.
     let child = world.spawn();
@@ -165,6 +169,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_button(child, Button { hit_radius: 1.0, ..Default::default() });
     world.insert_renderable(child, 0);
     world.materials.insert(child, PbrMaterial::default());
+    world.box_colliders.insert(child, BoxCollider::default());
     world.set_parent(child, cube).expect("child cube parents to main cube");
     // 10x10 physical PBR floor slab below the cubes and floating UI panels (receives & bounces GI).
     let floor = world.spawn();
@@ -175,6 +180,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         scale: Vec3A::new(10.0, 0.12, 10.0),
     });
     world.insert_renderable(floor, 0);
+    world.box_colliders.insert(floor, BoxCollider::default());
     world.materials.insert(floor, PbrMaterial {
         base_color: [0.38, 0.40, 0.44].map(srgb_to_linear),
         hue: 220.0,
@@ -196,6 +202,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         });
         world.insert_button(e, Button { hit_radius: 0.9, ..Default::default() });
         world.insert_renderable(e, 0);
+        world.box_colliders.insert(e, BoxCollider::default());
         world.materials.insert(e, mat);
         e
     };
@@ -237,12 +244,20 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
             sheen_color: [0.95, 0.55, 0.90], sheen_roughness: 0.35, ..Default::default()
         }),
     ];
-    // Player camera entity: at (0, 0, 4.2) looking down -Z so both cubes are in frame. Free-fly, no gravity.
+    // Player camera entity: eye height at Transform.pos.y, capsule feet 1.30 m below eye so Player
+    // drops gently onto the Floor (top y = -1.54) in Walk mode and collides cleanly with all props.
     let player = world.spawn();
     world.insert_name(player, "Player");
     world.insert_transform(player, Transform { pos: PLAYER_START.into(), ..Default::default() });
     world.insert_user_input(player);
     world.insert_controller(player, CharacterController::default());
+    world.locomotions.insert(player, LocomotionController::default());
+    world.capsule_colliders.insert(player, CapsuleCollider {
+        center: [0.0, -0.55, 0.0],
+        radius: 0.30,
+        half_height: 0.45,
+        ..Default::default()
+    });
     world.cameras.insert(player, Camera::default());
     world.player = player;
     // Skybox: the procedural studio environment (background + PBR image-based lighting).
@@ -410,6 +425,7 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
     slot.tick_count = ticks;
     slot.entity_count = world.entities.alive_count;
     slot.engine_tid = tid;
+    slot.locomotion_mode = world.locomotions.get(world.player).map(|l| l.mode).unwrap_or(0);
 }
 
 #[cfg(test)]
@@ -458,7 +474,15 @@ fn reset_player(world: &mut World) {
         world.controllers.pitch[d] = 0.0;
         world.controllers.velocity[d] = glam::Vec3A::ZERO;
     }
+    if let Some(d) = world.locomotions.dense_of(p) {
+        world.locomotions.velocity[d] = [0.0; 3];
+        world.locomotions.grounded[d] = false;
+        world.locomotions.coyote_timer[d] = 0.0;
+        world.locomotions.jump_buffer_timer[d] = 0.0;
+    }
     if let Some(d) = world.inputs.dense_of(p) {
         world.inputs.look_delta[d] = glam::Vec2::ZERO;
+        world.inputs.jump[d] = false;
+        world.inputs.cycle_mode[d] = false;
     }
 }
