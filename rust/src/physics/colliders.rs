@@ -28,6 +28,18 @@ impl Default for BoxCollider {
     }
 }
 
+impl BoxCollider {
+    /// Box collider whose local half-extents match `crate::mesh::morph_mesh()` (`CUBE_HALF = 0.72`).
+    /// Scaling an entity by `Transform.scale` scales both the rendered chamfered cube and this
+    /// collider identically so visual and physical bounds match to floating-point precision.
+    pub fn for_cube_mesh() -> Self {
+        Self {
+            half_extents: [crate::mesh::CUBE_HALF; 3],
+            ..Default::default()
+        }
+    }
+}
+
 define_soa_store!(BoxColliderStore, BoxCollider, {
     center: [f32; 3],
     half_extents: [f32; 3],

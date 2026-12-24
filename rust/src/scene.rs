@@ -390,7 +390,7 @@ pub struct Camera {
     pub exposure: f32, // linear multiplier applied before ACES (1.0 = neutral)
 }
 impl Default for Camera {
-    fn default() -> Self { Camera { fov_y_deg: 45.0, near: 0.05, far: 200.0, exposure: 1.0 } }
+    fn default() -> Self { Camera { fov_y_deg: 45.0, near: 0.05, far: 300.0, exposure: 1.0 } }
 }
 
 crate::define_soa_store!(CameraStore, Camera, {

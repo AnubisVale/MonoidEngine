@@ -26,8 +26,8 @@ fn six_diverse_pbr_and_emissive_test_objects_spawn_on_floor_and_in_inspector() {
         let e = s.test_objects[i];
         assert_eq!(w.names().get(e), Some(name));
         let t = w.transforms().get(e).expect("Transform present");
-        // Resting flush on the 10x10 Floor (top y = -1.54, scale = 0.64 -> center y = -1.22)
-        assert!(close(t.pos.y, -1.22), "{name} y={}", t.pos.y);
+        // Resting flush on the 100x100m Floor (top y = -1.54, scale = 0.64 * CUBE_HALF = 0.4608)
+        assert!(close(t.pos.y, pbrviz::engine::PROP_CENTER_Y), "{name} y={}", t.pos.y);
         assert!(close(t.scale.x, 0.64));
         assert!(w.renderables().dense_of(e).is_some());
         let m = w.materials().get(e).expect("PbrMaterial present");

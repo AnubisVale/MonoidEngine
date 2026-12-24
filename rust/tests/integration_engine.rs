@@ -282,3 +282,153 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
     assert!(w.despawn(e));
     assert!(w.store::<CustomBeaconStore>().is_empty());
 }
+
+
+#[test]
+fn floor_is_100x100m_and_matches_visual_mesh_bounds_exactly() {
+    use pbrviz::ecs::{Transform, World};
+    use pbrviz::engine::{spawn_scene, FLOOR_HALF_EXTENT_M, FLOOR_THICKNESS_M, FLOOR_TOP_Y};
+    use pbrviz::mesh::morph_mesh;
+    use pbrviz::physics::ConvexShape;
+
+    let mut w = World::default();
+    let s = spawn_scene(&mut w);
+    let tf: Transform = w.transforms().get(s.floor).expect("Floor transform");
+    let bc = w.box_colliders().get(s.floor).expect("Floor BoxCollider");
+
+    // Compute exact visual world AABB from morph_mesh() vertices transformed by Floor's Transform.
+    let mesh = morph_mesh();
+    let mut vis_min = Vec3::splat(f32::INFINITY);
+    let mut vis_max = Vec3::splat(f32::NEG_INFINITY);
+    let pos = Vec3::from(tf.pos);
+    let scale = Vec3::from(tf.scale);
+    for v in &mesh.verts {
+        let wp = pos + tf.rot * (Vec3::from(v.pos_a) * scale);
+        vis_min = vis_min.min(wp);
+        vis_max = vis_max.max(wp);
+    }
+
+    // Visual mesh must be exactly 100m x 100m ([-50, +50] in X and Z), top at FLOOR_TOP_Y.
+    assert!((vis_min.x - (-FLOOR_HALF_EXTENT_M)).abs() < 1e-4, "vis_min.x={}", vis_min.x);
+    assert!((vis_max.x - FLOOR_HALF_EXTENT_M).abs() < 1e-4, "vis_max.x={}", vis_max.x);
+    assert!((vis_min.z - (-FLOOR_HALF_EXTENT_M)).abs() < 1e-4, "vis_min.z={}", vis_min.z);
+    assert!((vis_max.z - FLOOR_HALF_EXTENT_M).abs() < 1e-4, "vis_max.z={}", vis_max.z);
+    assert!((vis_max.y - FLOOR_TOP_Y).abs() < 1e-4, "vis_max.y={}", vis_max.y);
+    assert!(((vis_max.y - vis_min.y) - FLOOR_THICKNESS_M).abs() < 1e-4);
+
+    // Collider world AABB must match visual mesh bounds to < 1e-4 m on all 6 faces.
+    let col_aabb = ConvexShape::from_box(&bc, pos, tf.rot, scale).world_aabb();
+    assert!((col_aabb.min - vis_min).abs().max_element() < 1e-4, "min mismatch: col={:?} vis={:?}", col_aabb.min, vis_min);
+    assert!((col_aabb.max - vis_max).abs().max_element() < 1e-4, "max mismatch: col={:?} vis={:?}", col_aabb.max, vis_max);
+
+    // Verify every static prop cube also has exact mesh-to-collider alignment and rests flush on Floor.
+    for &prop in &s.test_objects {
+        let ptf = w.transforms().get(prop).unwrap();
+        let pbc = w.box_colliders().get(prop).unwrap();
+        let col = ConvexShape::from_box(&pbc, Vec3::from(ptf.pos), ptf.rot, Vec3::from(ptf.scale)).world_aabb();
+        let mut pmin = Vec3::splat(f32::INFINITY);
+        let mut pmax = Vec3::splat(f32::NEG_INFINITY);
+        for v in &mesh.verts {
+            let wp = Vec3::from(ptf.pos) + ptf.rot * (Vec3::from(v.pos_a) * Vec3::from(ptf.scale));
+            pmin = pmin.min(wp);
+            pmax = pmax.max(wp);
+        }
+        assert!((col.min.y - FLOOR_TOP_Y).abs() < 1e-4, "prop bottom must rest flush on floor: {}", col.min.y);
+        assert!((col.min.y - pmin.y).abs() < 1e-4 && (col.max.y - pmax.y).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn floor_100x100m_supports_player_near_edges_and_drops_outside() {
+    use glam::Vec3A;
+    use pbrviz::ecs::World;
+    use pbrviz::engine::{spawn_scene, FLOOR_TOP_Y};
+    use pbrviz::scheduler::{BatchPool, Scheduler, TickContext};
+
+    let pool = BatchPool::new();
+    let sched = Scheduler::engine_default();
+    let mut ctx = TickContext::new(pool.num_workers());
+
+    // Supported positions inside [-50, +50]
+    for &(x, z) in &[(0.0f32, 0.0f32), (49.5, 0.0), (-49.5, 49.5)] {
+        let mut w = World::default();
+        let s = spawn_scene(&mut w);
+        let td = w.transforms().dense_of(s.player).unwrap();
+        w.transforms_mut().pos[td] = Vec3A::new(x, FLOOR_TOP_Y + 1.35, z);
+        for _ in 0..120 {
+            w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
+        }
+        let loco = w.locomotions().get(s.player).unwrap();
+        let p = w.transforms().get(s.player).unwrap().pos;
+        assert!(loco.grounded, "player should stay grounded at ({x}, {z}), y={}", p.y);
+        assert!((p.y - (FLOOR_TOP_Y + 1.30)).abs() < 0.05, "unexpected y={} at ({x}, {z})", p.y);
+    }
+
+    // Stepping past +-50.5m falls off the 100x100m floor
+    let mut w = World::default();
+    let s = spawn_scene(&mut w);
+    let td = w.transforms().dense_of(s.player).unwrap();
+    w.transforms_mut().pos[td] = Vec3A::new(50.5, FLOOR_TOP_Y + 1.35, 0.0);
+    for _ in 0..120 {
+        w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
+    }
+    let loco = w.locomotions().get(s.player).unwrap();
+    let p = w.transforms().get(s.player).unwrap().pos;
+    assert!(!loco.grounded, "player past x=50.5 should fall off floor");
+    assert!(p.y < FLOOR_TOP_Y, "player should have fallen below floor top, y={}", p.y);
+}
+
+#[test]
+fn standing_on_static_cube_center_edge_and_looking_down_has_zero_sliding() {
+    use glam::{Quat, Vec3A};
+    use pbrviz::ecs::World;
+    use pbrviz::engine::{spawn_scene, FLOOR_TOP_Y, PROP_SCALE};
+    use pbrviz::mesh::CUBE_HALF;
+    use pbrviz::scheduler::{BatchPool, Scheduler, TickContext};
+
+    let pool = BatchPool::new();
+    let sched = Scheduler::engine_default();
+    let mut ctx = TickContext::new(pool.num_workers());
+
+    let prop_half = PROP_SCALE * CUBE_HALF; // 0.4608 m
+    let prop_top_y = FLOOR_TOP_Y + 2.0 * prop_half; // -0.6184 m
+
+    // Test 1: center of static prop cube ("Mirror Chrome"), plus camera pitched 60 deg downward!
+    // Test 2: near the top edge (0.15 m inside the edge along rotated local +X), plus camera pitched down!
+    for &(label, local_x_offset) in &[("center", 0.0f32), ("near_edge", prop_half - 0.15), ("overhang_edge", prop_half + 0.10)] {
+        let mut w = World::default();
+        let s = spawn_scene(&mut w);
+        let prop_tf = w.transforms().get(s.test_objects[0]).unwrap();
+        let prop_pos = Vec3::from(prop_tf.pos);
+        let start_xz = prop_pos + prop_tf.rot * Vec3::new(local_x_offset, 0.0, 0.0);
+
+        let td = w.transforms().dense_of(s.player).unwrap();
+        w.transforms_mut().pos[td] = Vec3A::new(start_xz.x, prop_top_y + 1.32, start_xz.z);
+        // Pitch camera 60 degrees down at the cube to verify capsule stays upright and never swings off!
+        w.transforms_mut().rot[td] = Quat::from_rotation_x(-60.0f32.to_radians());
+        if let Some(cd) = w.controllers().dense_of(s.player) {
+            w.controllers_mut().pitch[cd] = -60.0f32.to_radians();
+        }
+
+        // Let player land and stand for 180 ticks (1.5 seconds) with zero input.
+        for _ in 0..180 {
+            w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
+        }
+
+        let final_pos = Vec3::from(w.transforms().get(s.player).unwrap().pos);
+        let loco = w.locomotions().get(s.player).unwrap();
+        let horiz_drift = ((final_pos.x - start_xz.x).powi(2) + (final_pos.z - start_xz.z).powi(2)).sqrt();
+
+        assert!(loco.grounded, "{label}: player must remain grounded on static cube");
+        assert!(
+            (final_pos.y - (prop_top_y + 1.30)).abs() < 0.04,
+            "{label}: player must stay on top of cube (y={}, expected ~{})",
+            final_pos.y,
+            prop_top_y + 1.30
+        );
+        assert!(
+            horiz_drift < 1e-3,
+            "{label}: player slid horizontally on static cube! drift={horiz_drift:.6} m"
+        );
+    }
+}

@@ -181,9 +181,9 @@ fn locomotion_walk_jump_coyote_buffer_and_prop_collision() {
     // Wall front face at z = 2.20, capsule radius = 0.30 => player stops at z >= 2.49.
     assert!(wall_pos.z >= 2.48, "player penetrated axis-aligned wall! z={}", wall_pos.z);
 
-    // Coyote time: place player just off floor edge (x=6.0) with coyote_timer freshly set, jump succeeds.
+    // Coyote time: place player just off the 100x100m floor edge (x=51.0) with coyote_timer freshly set, jump succeeds.
     let td = world.transforms().dense_of(s.player).unwrap();
-    world.transforms_mut().pos[td]  = Vec3A::new(6.0, ground_y, 0.0);
+    world.transforms_mut().pos[td]  = Vec3A::new(51.0, ground_y, 0.0);
     let ld = world.locomotions().dense_of(s.player).unwrap();
     world.locomotions_mut().grounded[ld]  = false;
     world.locomotions_mut().coyote_timer[ld]  = 0.10;

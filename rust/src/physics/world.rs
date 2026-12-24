@@ -245,6 +245,10 @@ pub fn move_and_slide(
     for _ in 0..substeps {
         pos += vel * sub_dt;
 
+        // Track up to 3 distinct contact planes per substep for Quake PM_SlideMove crease/corner clipping.
+        let mut planes = [Vec3::ZERO; 3];
+        let mut plane_count = 0usize;
+
         for _ in 0..4 {
             let cur_shape = base_shape_at_start.translated(pos - start_pos);
             let Some(contact) = deepest_solid_contact(&cur_shape, mover_entity, layer_mask, entries, epa) else {
@@ -252,8 +256,10 @@ pub fn move_and_slide(
             };
             hit_count += 1;
 
+            let n_dot_up = contact.normal.dot(up);
+
             // Optional step-up for low vertical ledges while grounded.
-            let is_wall_like = contact.normal.dot(up) < cos_max_slope && contact.normal.dot(up).abs() < 0.35;
+            let is_wall_like = n_dot_up < cos_max_slope && n_dot_up.abs() < 0.35;
             if (was_grounded || grounded) && step_height > 1e-3 && is_wall_like {
                 let lifted_pos = pos + up * step_height;
                 let lifted_shape = base_shape_at_start.translated(lifted_pos - start_pos);
@@ -279,34 +285,81 @@ pub fn move_and_slide(
                         pos = lifted_pos - up * lo;
                         grounded = true;
                         ground_normal = step_normal;
+                        if vel.dot(up) < 0.0 {
+                            vel -= up * vel.dot(up);
+                        }
                         continue;
                     }
                 }
             }
 
-            // Push out along MTV normal.
-            pos += contact.normal * (contact.depth + 1e-4);
+            let is_walkable = n_dot_up >= cos_max_slope;
+            let vel_up_scalar = vel.dot(up);
+            let vel_horiz = vel - up * vel_up_scalar;
 
-            if contact.normal.dot(up) >= cos_max_slope {
+            if is_walkable {
                 grounded = true;
                 ground_normal = contact.normal;
+
+                // Stop-on-slope (Godot CharacterBody3D / Jolt CharacterVirtual):
+                // When standing still horizontally on a walkable surface or cube top edge,
+                // resolve gravity penetration purely vertically along `up` and cancel downward
+                // velocity without projecting gravity into sideways sliding velocity.
+                if vel_horiz.length_squared() < 1e-4 {
+                    let push_up = (contact.depth / n_dot_up.max(0.25)).min(contact.depth * 2.5) + 1e-4;
+                    pos += up * push_up;
+                    if vel_up_scalar < 0.0 {
+                        vel -= up * vel_up_scalar;
+                    }
+                    continue;
+                }
             }
 
-            // Project velocity onto contact plane (slide smoothly).
-            let vn = vel.dot(contact.normal);
-            if vn < 0.0 {
-                vel -= contact.normal * vn;
+            // General depenetration along MTV normal.
+            pos += contact.normal * (contact.depth + 1e-4);
+
+            // Multi-plane velocity clipping (Quake PM_SlideMove: plane -> crease -> corner stop).
+            let duplicate_plane = (0..plane_count).any(|pi| planes[pi].dot(contact.normal) > 0.99);
+            if !duplicate_plane && plane_count < 3 {
+                planes[plane_count] = contact.normal;
+                plane_count += 1;
+            }
+
+            if plane_count == 1 {
+                let vn = vel.dot(planes[0]);
+                if vn < 0.0 {
+                    vel -= planes[0] * vn;
+                }
+            } else if plane_count == 2 {
+                let crease = planes[0].cross(planes[1]);
+                let crease_len_sq = crease.length_squared();
+                if crease_len_sq > 1e-8 {
+                    let crease_dir = crease / crease_len_sq.sqrt();
+                    vel = crease_dir * vel.dot(crease_dir);
+                } else {
+                    vel = Vec3::ZERO;
+                }
+            } else {
+                vel = Vec3::ZERO;
             }
         }
     }
 
-    // Subtle ground probe so resting on a flat floor stays reliably grounded when velocity is ~0.
+    // Ground probe / gentle floor snap so resting on flat floors and cube tops stays reliably grounded.
     if !grounded && vel.dot(up) <= 0.05 {
-        let probe_shape = base_shape_at_start.translated((pos - start_pos) - up * 0.02);
+        let probe_dist = if was_grounded { 0.04 } else { 0.02 };
+        let probe_shape = base_shape_at_start.translated((pos - start_pos) - up * probe_dist);
         if let Some(contact) = deepest_solid_contact(&probe_shape, mover_entity, layer_mask, entries, epa) {
             if contact.normal.dot(up) >= cos_max_slope {
+                if was_grounded && contact.depth < probe_dist {
+                    let gap = (probe_dist - contact.depth).max(0.0);
+                    pos -= up * gap;
+                }
                 grounded = true;
                 ground_normal = contact.normal;
+                if vel.dot(up) < 0.0 {
+                    vel -= up * vel.dot(up);
+                }
             }
         }
     }
@@ -435,5 +488,132 @@ mod tests {
         assert!(res.grounded);
         assert!(res.pos.x > 1.0);
     }
-}
 
+    #[test]
+    fn analytical_capsule_obb_face_edge_corner_rotated_and_interior() {
+        let mut epa = EpaScratch::new();
+        let obb = ConvexShape::Obb {
+            center: Vec3::ZERO,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            half_extents: Vec3::ONE,
+        };
+
+        // 1. Vertical capsule touching top face: exact +Y normal, exact depth = 0.05.
+        let cap_top = ConvexShape::Capsule {
+            a: Vec3::new(0.2, 1.25, -0.3),
+            b: Vec3::new(0.2, 2.15, -0.3),
+            radius: 0.30,
+        };
+        let m_top = collide_shapes(&cap_top, &obb, &mut epa).expect("top face hit");
+        assert!((m_top.normal - Vec3::Y).length() < 1e-4, "normal={:?}", m_top.normal);
+        assert!((m_top.depth - 0.05).abs() < 1e-4, "depth={}", m_top.depth);
+
+        // 2. Capsule touching top +X edge (overhanging by 0.15 m, bottom sphere center at y = 1.20):
+        // Distance to edge (1.0, 1.0, 0.0) = sqrt(0.15^2 + 0.20^2) = 0.25, depth = 0.30 - 0.25 = 0.05.
+        let cap_edge = ConvexShape::Capsule {
+            a: Vec3::new(1.15, 1.20, 0.0),
+            b: Vec3::new(1.15, 2.10, 0.0),
+            radius: 0.30,
+        };
+        let m_edge = collide_shapes(&cap_edge, &obb, &mut epa).expect("top edge hit");
+        let exp_n = Vec3::new(0.15, 0.20, 0.0).normalize();
+        assert!((m_edge.normal - exp_n).length() < 1e-4, "edge normal={:?} exp={:?}", m_edge.normal, exp_n);
+        assert!((m_edge.depth - 0.05).abs() < 1e-4, "edge depth={}", m_edge.depth);
+
+        // 3. Capsule touching corner (1, 1, 1):
+        let cap_corner = ConvexShape::Capsule {
+            a: Vec3::new(1.1, 1.1, 1.1),
+            b: Vec3::new(1.1, 2.0, 1.1),
+            radius: 0.30,
+        };
+        let m_corner = collide_shapes(&cap_corner, &obb, &mut epa).expect("corner hit");
+        let exp_cn = Vec3::ONE.normalize();
+        let exp_cd = 0.30 - (0.03f32).sqrt();
+        assert!((m_corner.normal - exp_cn).length() < 1e-4);
+        assert!((m_corner.depth - exp_cd).abs() < 1e-4);
+
+        // 4. Deeply penetrating inner segment inside box near +Y face: pushes straight out +Y.
+        let cap_inside = ConvexShape::Capsule {
+            a: Vec3::new(0.0, 0.90, 0.0),
+            b: Vec3::new(0.0, 1.80, 0.0),
+            radius: 0.30,
+        };
+        let m_in = collide_shapes(&cap_inside, &obb, &mut epa).expect("interior hit");
+        assert!((m_in.normal - Vec3::Y).length() < 1e-4, "in normal={:?}", m_in.normal);
+        assert!((m_in.depth - 0.40).abs() < 1e-4, "in depth={}", m_in.depth);
+
+        // 5. Arbitrarily rotated OBB: translating capsule by normal * (depth + 1e-3) separates cleanly.
+        let rot = Quat::from_euler(glam::EulerRot::YXZ, 0.7, 0.5, -0.3);
+        let obb_rot = ConvexShape::Obb {
+            center: Vec3::new(0.5, 0.2, -0.4),
+            axes: [rot * Vec3::X, rot * Vec3::Y, rot * Vec3::Z],
+            half_extents: Vec3::new(0.8, 0.6, 0.9),
+        };
+        let cap_rot = ConvexShape::Capsule {
+            a: Vec3::new(0.5, 0.95, -0.4),
+            b: Vec3::new(0.5, 1.85, -0.4),
+            radius: 0.30,
+        };
+        let m_rot = collide_shapes(&cap_rot, &obb_rot, &mut epa).expect("rotated obb hit");
+        assert!(m_rot.depth > 0.0);
+        let separated = cap_rot.translated(m_rot.normal * (m_rot.depth + 1e-3));
+        assert!(collide_shapes(&separated, &obb_rot, &mut epa).is_none(), "MTV must separate shapes");
+
+        // 6. Symmetric OBB-vs-Capsule returns negated normal.
+        let m_sym = collide_shapes(&obb, &cap_top, &mut epa).expect("obb-capsule sym");
+        assert!((m_sym.normal + m_top.normal).length() < 1e-4);
+        assert!((m_sym.depth - m_top.depth).abs() < 1e-4);
+
+        // 7. Analytical Capsule-vs-Capsule.
+        let cap2 = ConvexShape::Capsule {
+            a: Vec3::new(0.45, 1.5, -0.3),
+            b: Vec3::new(0.45, 2.2, -0.3),
+            radius: 0.25,
+        };
+        let m_cc = collide_shapes(&cap_top, &cap2, &mut epa).expect("capsule-capsule hit");
+        assert!((m_cc.normal - Vec3::NEG_X).length() < 1e-4, "cc normal={:?}", m_cc.normal);
+        assert!((m_cc.depth - 0.30).abs() < 1e-4, "cc depth={}", m_cc.depth);
+    }
+
+    #[test]
+    fn move_and_slide_two_plane_corner_and_stop_on_slope() {
+        let mut w = World::default();
+        // Floor + two orthogonal walls forming a 90-degree corner at x = -1, z = -1.
+        let floor = w.spawn();
+        w.insert_transform(floor, Transform { pos: Vec3A::new(0.0, -0.5, 0.0), ..Default::default() });
+        w.insert_box_collider(floor, BoxCollider { half_extents: [10.0, 0.5, 10.0], ..Default::default() });
+
+        let wall_x = w.spawn();
+        w.insert_transform(wall_x, Transform { pos: Vec3A::new(-1.5, 1.0, 0.0), ..Default::default() });
+        w.insert_box_collider(wall_x, BoxCollider { half_extents: [0.5, 1.5, 5.0], ..Default::default() });
+
+        let wall_z = w.spawn();
+        w.insert_transform(wall_z, Transform { pos: Vec3A::new(0.0, 1.0, -1.5), ..Default::default() });
+        w.insert_box_collider(wall_z, BoxCollider { half_extents: [5.0, 1.5, 0.5], ..Default::default() });
+
+        let mover = w.spawn();
+        w.insert_transform(mover, Transform { pos: Vec3A::new(-0.5, 1.3, -0.5), ..Default::default() });
+        w.insert_capsule_collider(mover, CapsuleCollider { center: [0.0, -0.55, 0.0], radius: 0.30, half_height: 0.45, ..Default::default() });
+
+        let mut scratch = PhysicsScratch::default();
+        collect_world_colliders(&w, &mut scratch.entries);
+        let (shape, mask) = entity_mover_shape(&w, mover, Vec3::new(-0.5, 1.3, -0.5), Quat::IDENTITY, Vec3::ONE);
+
+        // Push diagonally into the corner: must stop cleanly at x >= -0.70, z >= -0.70 without penetrating either wall.
+        let res = move_and_slide(
+            mover,
+            shape,
+            Vec3::new(-0.5, 1.3, -0.5),
+            Vec3::new(-4.0, -1.0, -4.0),
+            0.25,
+            Vec3::Y,
+            48.0,
+            0.0,
+            true,
+            mask,
+            &scratch.entries,
+            &mut scratch.epa,
+        );
+        assert!(res.pos.x >= -0.72 && res.pos.z >= -0.72, "penetrated 2-plane corner: {:?}", res.pos);
+    }
+}

@@ -20,6 +20,14 @@ use std::time::{Duration, Instant};
 
 pub const PLAYER_START: glam::Vec3 = glam::Vec3::new(0.0, 0.0, 4.4);
 pub const TICK_HZ: f64 = 120.0;
+/// Exact physical & visual Floor dimensions in meters (1 world unit = 1 meter).
+pub const FLOOR_SIZE_M: f32 = 100.0;
+pub const FLOOR_HALF_EXTENT_M: f32 = FLOOR_SIZE_M * 0.5;
+pub const FLOOR_THICKNESS_M: f32 = 0.20;
+pub const FLOOR_TOP_Y: f32 = -1.54;
+pub const PROP_SCALE: f32 = 0.64;
+/// Center Y for a `PROP_SCALE` cube resting flush on `FLOOR_TOP_Y`.
+pub const PROP_CENTER_Y: f32 = FLOOR_TOP_Y + PROP_SCALE * crate::mesh::CUBE_HALF;
 
 /// Per-instance GPU data: model matrix + morph factor (0 = beveled cube, 1 = 8-face diamond).
 #[repr(C)]
@@ -166,7 +174,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_button(cube, Button::default());
     world.insert_renderable(cube, 0);
     world.insert_material(cube, PbrMaterial::default());
-    world.insert_box_collider(cube, BoxCollider::default());
+    world.insert_box_collider(cube, BoxCollider::for_cube_mesh());
     world.main_cube = cube;
     // Second cube: child of the main cube, offset in the parent's local space, spinning on its own axis.
     let child = world.spawn();
@@ -177,18 +185,22 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_button(child, Button { hit_radius: 1.0, ..Default::default() });
     world.insert_renderable(child, 0);
     world.insert_material(child, PbrMaterial::default());
-    world.insert_box_collider(child, BoxCollider::default());
+    world.insert_box_collider(child, BoxCollider::for_cube_mesh());
     world.set_parent(child, cube).expect("child cube parents to main cube");
-    // 10x10 physical PBR floor slab below the cubes and floating UI panels (receives & bounces GI).
+    // 100m x 100m physical PBR floor slab (x, z in [-50, +50], top y = -1.54) with exact mesh-matched collider.
     let floor = world.spawn();
     world.insert_name(floor, "Floor");
     world.insert_transform(floor, Transform {
-        pos: Vec3A::new(0.0, -1.6, 0.0),
+        pos: Vec3A::new(0.0, FLOOR_TOP_Y - FLOOR_THICKNESS_M * 0.5, 0.0),
         rot: Quat::IDENTITY,
-        scale: Vec3A::new(10.0, 0.12, 10.0),
+        scale: Vec3A::new(
+            FLOOR_HALF_EXTENT_M / crate::mesh::CUBE_HALF,
+            (FLOOR_THICKNESS_M * 0.5) / crate::mesh::CUBE_HALF,
+            FLOOR_HALF_EXTENT_M / crate::mesh::CUBE_HALF,
+        ),
     });
     world.insert_renderable(floor, 0);
-    world.insert_box_collider(floor, BoxCollider::default());
+    world.insert_box_collider(floor, BoxCollider::for_cube_mesh());
     world.insert_material(floor, PbrMaterial {
         base_color: [0.38, 0.40, 0.44].map(srgb_to_linear),
         hue: 220.0,
@@ -199,54 +211,54 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         ior: 1.5,
         ..Default::default()
     });
-    // 6 diverse PBR & emissive test objects resting flush on the 10x10 Floor (top y = -1.54, scale = 0.64 -> center y = -1.22).
+    // 8 diverse PBR & emissive test cubes resting flush on the 100x100m Floor (top y = -1.54).
     let spawn_prop = |world: &mut World, name: &str, pos: Vec3, yaw: f32, mat: PbrMaterial| {
         let e = world.spawn();
         world.insert_name(e, name);
         world.insert_transform(e, Transform {
             pos: pos.into(),
             rot: Quat::from_rotation_y(yaw),
-            scale: Vec3A::splat(0.64),
+            scale: Vec3A::splat(PROP_SCALE),
         });
         world.insert_button(e, Button { hit_radius: 0.9, ..Default::default() });
         world.insert_renderable(e, 0);
-        world.insert_box_collider(e, BoxCollider::default());
+        world.insert_box_collider(e, BoxCollider::for_cube_mesh());
         world.insert_material(e, mat);
         e
     };
-    // 8 diverse BSDF test objects arranged cleanly on the 10x10 Floor, completely clear of the Inspector Canvas.
+    // 8 diverse BSDF test objects arranged cleanly on the 100x100m Floor, completely clear of the Inspector Canvas.
     let test_objects = [
-        spawn_prop(world, "Mirror Chrome", Vec3::new(-2.10, -1.22, -1.60), 0.35, PbrMaterial {
+        spawn_prop(world, "Mirror Chrome", Vec3::new(-2.10, PROP_CENTER_Y, -1.60), 0.35, PbrMaterial {
             base_color: [0.95, 0.96, 0.98].map(srgb_to_linear), hue: 210.0,
             metallic: 1.0, roughness: 0.05, ..Default::default()
         }),
-        spawn_prop(world, "Brushed Copper", Vec3::new(-0.75, -1.22, -2.25), -0.25, PbrMaterial {
+        spawn_prop(world, "Brushed Copper", Vec3::new(-0.75, PROP_CENTER_Y, -2.25), -0.25, PbrMaterial {
             base_color: [0.92, 0.48, 0.34].map(srgb_to_linear), hue: 14.0,
             metallic: 1.0, roughness: 0.28, anisotropy: 0.78, anisotropy_rotation: 30.0, ..Default::default()
         }),
-        spawn_prop(world, "Rough Gunmetal", Vec3::new(0.75, -1.22, -2.25), 0.40, PbrMaterial {
+        spawn_prop(world, "Rough Gunmetal", Vec3::new(0.75, PROP_CENTER_Y, -2.25), 0.40, PbrMaterial {
             base_color: [0.38, 0.40, 0.44].map(srgb_to_linear), hue: 220.0,
             metallic: 0.95, roughness: 0.62, ..Default::default()
         }),
-        spawn_prop(world, "Clearcoat Ruby", Vec3::new(2.10, -1.22, -1.60), -0.35, PbrMaterial {
+        spawn_prop(world, "Clearcoat Ruby", Vec3::new(2.10, PROP_CENTER_Y, -1.60), -0.35, PbrMaterial {
             base_color: [0.78, 0.06, 0.08].map(srgb_to_linear), hue: 358.0,
             metallic: 0.0, roughness: 0.42, clearcoat: 1.0, clearcoat_roughness: 0.06, clearcoat_ior: 1.65,
             subsurface: 0.35, subsurface_color: [0.95, 0.12, 0.08], ..Default::default()
         }),
-        spawn_prop(world, "Matte Ceramic", Vec3::new(-1.40, -1.22, 1.75), 0.20, PbrMaterial {
+        spawn_prop(world, "Matte Ceramic", Vec3::new(-1.40, PROP_CENTER_Y, 1.75), 0.20, PbrMaterial {
             base_color: [0.85, 0.78, 0.68].map(srgb_to_linear), hue: 35.0,
             metallic: 0.0, roughness: 0.88, ..Default::default()
         }),
-        spawn_prop(world, "Emissive Beacon", Vec3::new(0.45, -1.22, 1.90), -0.20, PbrMaterial {
+        spawn_prop(world, "Emissive Beacon", Vec3::new(0.45, PROP_CENTER_Y, 1.90), -0.20, PbrMaterial {
             base_color: [0.12, 0.75, 0.95].map(srgb_to_linear), hue: 194.0,
             metallic: 0.0, roughness: 0.35, emissive: [0.35, 3.2, 4.5], ..Default::default()
         }),
-        spawn_prop(world, "Iridescent Titanium", Vec3::new(-2.60, -1.22, 0.15), 0.45, PbrMaterial {
+        spawn_prop(world, "Iridescent Titanium", Vec3::new(-2.60, PROP_CENTER_Y, 0.15), 0.45, PbrMaterial {
             base_color: [0.74, 0.76, 0.80].map(srgb_to_linear), hue: 215.0,
             metallic: 0.95, roughness: 0.18,
             iridescence: 1.0, iridescence_ior: 1.6, iridescence_thickness_nm: 420.0, ..Default::default()
         }),
-        spawn_prop(world, "Velvet Plum", Vec3::new(1.95, -1.22, 1.95), -0.45, PbrMaterial {
+        spawn_prop(world, "Velvet Plum", Vec3::new(1.95, PROP_CENTER_Y, 1.95), -0.45, PbrMaterial {
             base_color: [0.22, 0.06, 0.28], hue: 290.0,
             metallic: 0.0, roughness: 0.85,
             sheen_color: [0.95, 0.55, 0.90], sheen_roughness: 0.35, ..Default::default()

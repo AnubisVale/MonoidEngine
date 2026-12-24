@@ -131,7 +131,8 @@ fn floor_entity_is_10x10_named_editable_and_in_snapshot() {
     let s = spawn_scene(&mut w);
     assert_eq!(w.names().get(s.floor), Some("Floor"));
     let t = w.transforms().get(s.floor).expect("Floor has Transform");
-    assert!(close(t.scale.x, 10.0) && close(t.scale.z, 10.0));
+    let expected_scale = pbrviz::engine::FLOOR_HALF_EXTENT_M / pbrviz::mesh::CUBE_HALF;
+    assert!(close(t.scale.x, expected_scale) && close(t.scale.z, expected_scale));
     assert!(t.pos.y < -1.0);
     assert!(w.renderables().dense_of(s.floor).is_some());
     let m = w.materials().get(s.floor).expect("Floor has PbrMaterial");

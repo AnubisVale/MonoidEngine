@@ -227,6 +227,9 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
 
         let look_fwd = rot * Vec3::NEG_Z;
         let look_right = rot * Vec3::X;
+        // Keep the physics collision capsule aligned with world `up` so camera look pitch
+        // never tilts the capsule or swings its feet horizontally off ledges/cubes.
+        let body_rot = glam::Quat::from_rotation_arc(Vec3::Y, up);
         let mut vel = Vec3::from(world.locomotions().velocity[i]);
         let was_grounded = world.locomotions().grounded[i];
 
@@ -296,7 +299,7 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
                     just_jumped = true;
                 }
 
-                let (mover_shape, layer_mask) = entity_mover_shape(world, e, pos, rot, scale);
+                let (mover_shape, layer_mask) = entity_mover_shape(world, e, pos, body_rot, scale);
                 let slide = move_and_slide(
                     e,
                     mover_shape,
@@ -338,7 +341,7 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
                     }
                 }
 
-                let (mover_shape, layer_mask) = entity_mover_shape(world, e, pos, rot, scale);
+                let (mover_shape, layer_mask) = entity_mover_shape(world, e, pos, body_rot, scale);
                 let slide = move_and_slide(
                     e,
                     mover_shape,
@@ -403,7 +406,7 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
                     vel = vel.normalize() * max_spd;
                 }
 
-                let (mover_shape, layer_mask) = entity_mover_shape(world, e, pos, rot, scale);
+                let (mover_shape, layer_mask) = entity_mover_shape(world, e, pos, body_rot, scale);
                 let slide = move_and_slide(
                     e,
                     mover_shape,

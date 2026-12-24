@@ -37,7 +37,7 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
     // Verify all 8 floor test objects have ZERO 3D AABB overlap with the Inspector Canvas
     for &e in &s.test_objects {
         let t = w.transforms().get(e).unwrap();
-        let half = glam::Vec3::from(t.scale) * 0.5;
+        let half = glam::Vec3::from(t.scale) * pbrviz::mesh::CUBE_HALF;
         let p_min = glam::Vec3::from(t.pos) - half;
         let p_max = glam::Vec3::from(t.pos) + half;
         let overlap = p_min.x <= c_max.x && p_max.x >= c_min.x
@@ -53,7 +53,7 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
     // Also verify all 8 floor props sit cleanly on the floor with no pairwise overlap
     for i in 0..s.test_objects.len() {
         let pi = glam::Vec3::from(w.transforms().get(s.test_objects[i]).unwrap().pos);
-        assert!((pi.y - (-1.22)).abs() < 1e-4);
+        assert!((pi.y - pbrviz::engine::PROP_CENTER_Y).abs() < 1e-4);
         for (j, &obj_j) in s.test_objects.iter().enumerate().skip(i + 1) {
             let pj = glam::Vec3::from(w.transforms().get(obj_j).unwrap().pos);
             assert!(pi.distance(pj) > 0.9, "Props {i} and {j} too close: {}", pi.distance(pj));
