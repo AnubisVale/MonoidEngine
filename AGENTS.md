@@ -1,0 +1,506 @@
+# AGENTS.md — MonoidEngine Engineering Handbook
+
+This file is the authoritative guide for any AI coding agent or human contributor working in
+**MonoidEngine**. It describes how the engine is built, which invariants must hold, and which
+quality gates every change must pass. Read it before changing code, and keep it accurate.
+
+---
+
+## 1. Self-Updating Policy (read first)
+
+**`AGENTS.md` is a living, self-updating document.** It must never drift from the repository.
+
+Any agent or contributor working here **MUST update `AGENTS.md` in the same change** (or in an
+immediately following commit) whenever they:
+
+- observe a **new standing policy**, user preference, or project decision (design, rendering,
+  physics, UX, tooling, release, or workflow);
+- introduce, rename, move, or remove a **module, file, directory, shader, script, hook, CI job,
+  dependency, crate feature, or public API** that this document references;
+- change an **architectural convention or invariant** (ECS registry, reflection, mesh handles,
+  threading, GI model, physics algorithms, error handling, logging);
+- change **toolchain pins, lint rules, test layout, coverage thresholds, CI, Android packaging,
+  versioning, or signing workflow**;
+- find **any discrepancy** between what `AGENTS.md` says and what the repository actually does
+  (stale path, renamed type, changed default, outdated command, wrong threshold).
+
+Rules for updating:
+
+1. Fix the discrepancy at its source: update the affected section rather than appending a note.
+2. Keep statements grounded in the real tree. Verify paths, type names, commands, and defaults
+   against the code before writing them.
+3. Prefer crisp, normative wording ("MUST", "MUST NOT", "SHOULD").
+4. Never add secrets: no keystore passwords, tokens, signing credentials, personal details, or
+   machine-specific absolute paths. Use repo-relative paths only.
+5. If a discrepancy cannot be resolved in the current change, record it under
+   [Known discrepancies](#16-known-discrepancies) with the date and what differs.
+
+When in doubt, update `AGENTS.md`. An outdated handbook is treated as a bug.
+
+---
+
+## 2. Project Vision, North Star & Targets
+
+- **MonoidEngine** is a compact, realtime, physically based 3D engine and renderer written in
+  **Rust** with **wgpu** (Vulkan primary, GLES fallback). License: **MIT** (`LICENSE`).
+- **Primary target:** Android `arm64-v8a` (Vulkan). Host builds exist for tests, lint, and coverage.
+- **North star:** **Eevee-level visual quality** with a focus on **realtime user-friendliness**
+  (live in-world editing through the Inspector) and **compactness** (small, self-contained codebase,
+  minimal dependencies, no external asset files required).
+- **Performance targets:** smooth **60 FPS rendering** on mobile GPUs (including Samsung Xclipse-class
+  mobile Vulkan hardware), with the ECS simulation running at a fixed **120 Hz** on its own thread.
+  Favor zero per-frame allocation on hot paths, cached pipelines/graphs, and lock-free handoffs.
+- **World units are meters.** Sizes, speeds, eye height, collider extents, voxel grid extents, and
+  light ranges are all in meters. Time is in seconds. Angles exposed to users are in degrees
+  (e.g. `Camera::fov_y_deg`).
+
+---
+
+## 3. Repository Map & Module Architecture
+
+```
+.
+├── AGENTS.md                  # This handbook (self-updating)
+├── README.md                  # User-facing overview
+├── LICENSE                    # MIT
+├── build.sh                   # Host tests, Android cross-compile, APK packaging + signing
+├── rust-toolchain.toml        # Pinned Rust toolchain (1.85.1) + clippy
+├── codecov.yml                # Coverage targets (>=75% unit, >=50% integration)
+├── .githooks/pre-commit       # Versioned hook: clippy::all on host (+ Android target)
+├── .github/workflows/ci.yml   # CI: clippy (host + aarch64-linux-android), tests, coverage
+├── scripts/
+│   ├── install-hooks.sh       # git config core.hooksPath .githooks
+│   └── coverage.sh            # cargo-llvm-cov unit/integration/combined coverage gate
+├── android/
+│   ├── AndroidManifest.xml    # com.styx.pbrviz, label MonoidEngine, versionCode/versionName
+│   └── src/com/styx/pbrviz/   # MainActivity.java, NativeBridge.java, JoystickView.java
+└── rust/
+    ├── Cargo.toml             # crate "pbrviz" (cdylib + rlib); lint config
+    ├── Cargo.lock
+    ├── .cargo/config.toml     # aarch64-linux-android linker + 16 KB page-size link flags
+    ├── shaders/               # All WGSL shaders (included via include_str!)
+    ├── tests/                 # Integration tests
+    └── src/                   # Engine source (see below)
+```
+
+### `rust/src/` modules
+
+| Path | Responsibility |
+| --- | --- |
+| `lib.rs` | Crate root and module declarations |
+| `engine.rs` | 120 Hz `ecs-engine` simulation thread, scene setup, `RenderSnapshot` extraction (incl. `instance_meshes`, `Arc<MeshTableSnapshot>`) |
+| `android.rs` | JNI entry points (`Java_com_styx_pbrviz_NativeBridge_*`), each wrapped in `guard_boundary` |
+| `ecs/mod.rs` | Sparse-set SoA ECS module root |
+| `ecs/entity.rs` | Generational `Entity` pool, sparse-set helpers |
+| `ecs/registry.rs` | `ComponentRegistry`, `ComponentId`, 128-bit `ComponentMask`, `ErasedStore` trait, `split_2_mut`…`split_5_mut` |
+| `ecs/world.rs` | `World`: entity pool, registry, presence masks, `BuiltinIds`, `World::meshes: MeshAssets` |
+| `ecs/stores.rs` | Built-in core stores (`Transform`, `Spinner`, `Button`, `UserInput`, `CharacterController`, `MeshRenderer`, …) |
+| `ecs/hierarchy.rs` | Bidirectional intrusive SoA `Parenting` hierarchy |
+| `ecs/macros.rs` | `define_soa_store!`, `define_packed_store!`, `impl_erased_store!` |
+| `ecs/reflect.rs` | `FieldKind`, `FieldValue`, field schema types |
+| `scheduler.rs` | Parallel DAG system scheduler (`SystemId`, incl. `SystemId::Custom`), `BatchPool`, temp write buffers |
+| `scene.rs` | `PbrMaterial`, `DirectionalLight`, `Skybox`, `Camera`, `GlobalIllumination` |
+| `mesh/mod.rs` | Procedural mesh engine root and re-exports |
+| `mesh/handle.rs` | Generational `MeshHandle { index, generation }` |
+| `mesh/assets.rs` | `MeshAssets` slotmap, `BuiltinMeshes`, `MeshTableSnapshot` |
+| `mesh/primitives.rs` | `ProceduralMesh` descriptors and generators (`generate_box`, `generate_quad`, `generate_cylinder`, `generate_sphere`, `generate_capsule`, `generate_mesh`) |
+| `mesh/chamfer.rs` | Chamfered cube <-> diamond morph mesh and exact SDF |
+| `renderer/mod.rs`, `renderer/core.rs` | wgpu device, surface, multi-pass PBR + GI renderer, GPU mesh sync/batching |
+| `renderer/uniforms.rs` | GPU uniform layouts and builders |
+| `render_graph.rs` | Declarative render graph (hazard synthesis, topo sort, dead-pass culling) |
+| `physics/mod.rs` | Physics module root |
+| `physics/colliders.rs` | `BoxCollider`, `SphereCollider`, `CapsuleCollider` stores + reflection |
+| `physics/gjk_epa.rs` | Broadphase AABBs, analytical fast paths (incl. Capsule–OBB 12-axis SAT), GJK + EPA |
+| `physics/world.rs` | World collider collection (with ancestor transform composition), `move_and_slide` |
+| `locomotion.rs` | `LocomotionController` and modes (Walk, Fly, NoClip, ZeroG) |
+| `inspector/mod.rs` | In-world Inspector module root |
+| `inspector/reflect.rs` | Generic reflection bridge over the `ErasedStore` registry |
+| `inspector/ui_builder.rs` | Two-pane Inspector canvas, hierarchy, live tick |
+| `inspector/bridge.rs` | Lock-free keyboard edit mailbox / `FieldEdit` queue |
+| `inspector/name_store.rs` | Entity `NameStore` |
+| `ui/mod.rs` | In-world PBR UI module root |
+| `ui/stores.rs` | `Canvas`, `RectTransform`, `UIImage`, `UIText`, `UISlider`, `UIButton`, `UIDraggable`, `UIScrollView` |
+| `ui/systems.rs` | Depth-parallel UI layout, pointer interaction, scroll inertia, snapshot collection |
+| `ui/pointer.rs` | UI instance layout, ray-canvas hit testing, SPSC pointer queue |
+| `ui/material_editor.rs` | Material parameter helpers |
+| `font_sdf.rs` | Embedded SDF font atlas (no external font files) |
+| `input_state.rs` | Lock-free platform -> engine input bridge (atomics) |
+| `tap_queue.rs` | Lock-free SPSC tap-ray ring buffer |
+| `triple_buffer.rs` | Lock-free SPSC triple buffer for snapshots |
+| `error.rs` | Typed `thiserror` error hierarchy |
+| `logging.rs` | `MonoidLogger`, rotating file sink, crash ring buffer, panic hook, `guard_boundary` |
+
+### Shaders (`rust/shaders/`)
+
+| Shader | Role |
+| --- | --- |
+| `pbr.wgsl` | MRT forward multi-layer PBR + emission pass, G-buffer output; instanced via `instances` storage buffer |
+| `gi_hiz.wgsl` | Hi-Z min-depth pyramid (R32Float, `textureLoad` only) for SSR |
+| `gi_voxel.wgsl` | 64³ `Rgba16Float` radiance voxelization, **single bounce**, then mipmap |
+| `gi_resolve.wgsl` | Half-res hybrid GI: 32-bit visibility-bitmask GTAO/SSGI, 5-cone diffuse VXGI, Hi-Z SSR, 1-cone specular VXGI |
+| `gi_composite.wgsl` | Bilateral upsample, multi-scattering energy-conserving IBL composite, ACES tonemap |
+
+There is no separate `sky.wgsl`; the procedural sky/IBL lives in the GI/composite shaders and is
+parameterized by the `Skybox` ECS component.
+
+**Submodule hygiene:** large or unwieldy files MUST be split into clean submodule trees
+(`ecs/`, `inspector/`, `ui/`, `physics/`, `renderer/`, `mesh/`). Do not reintroduce monolith files.
+
+---
+
+## 4. Threading, Concurrency & Triple-Buffer Architecture
+
+- A dedicated **`ecs-engine`** thread (spawned in `engine.rs`) runs the ECS simulation at a fixed
+  **120 Hz**. Rendering happens on the platform render path (Android render thread via JNI `nativeRender`).
+- Snapshots flow engine -> renderer through the lock-free single-producer/single-consumer
+  **`triple_buffer.rs`** (`RenderSnapshot`): 3 preallocated slots + one `AtomicU8`. No mutexes and no
+  allocations on the hot path.
+- **Meshes are shared zero-copy:** `RenderSnapshot::mesh_table: Arc<MeshTableSnapshot>` is refreshed
+  only when `MeshAssets::revision()` changes. The renderer re-uploads GPU buffers only when
+  `snap.mesh_table.revision != last_mesh_table_rev`.
+- Platform -> engine input uses atomics (`input_state.rs`), SPSC rings (`tap_queue.rs`), and a lock-free
+  edit mailbox (`inspector/bridge.rs`). Prefer these over locks.
+- The scheduler's `BatchPool` is a persistent worker pool (worker 0 = the calling `ecs-engine` thread);
+  never spawn threads per tick.
+- **JNI and thread boundaries MUST be panic-safe:** every `Java_*` entry point and the engine thread
+  body run inside `logging::guard_boundary` so panics are logged and contained instead of aborting
+  across FFI.
+
+---
+
+## 5. ECS Core, Dynamic Registry & Reflection
+
+### Core model
+- Non-archetype **sparse-set Structure-of-Arrays** stores; **at most one component of a given type per
+  entity** (cardinality 1).
+- Entities are **generational** (`Entity`): stale handles after despawn/reuse fail the generation check.
+- Parenting is a bidirectional tree (`ecs/hierarchy.rs`); children resolve after strictly shallower parents.
+
+### Dynamic registry (runtime-plugin ready)
+- Stores live in a `ComponentId`-indexed `Vec<Box<dyn ErasedStore>>` inside `ComponentRegistry`.
+- Each entity carries a **128-bit `ComponentMask`** presence bitset keyed by `ComponentId`
+  (at most 128 distinct component stores).
+- `BuiltinIds` caches `ComponentId`s for built-in stores so hot paths index arrays in O(1).
+- Runtime/plugin components are added with `World::register_store` and accessed via `World::store`,
+  `try_store`, `store_by_id`, `store_by_id_as::<S>()`, `insert_component`, and `components_on`.
+- Disjoint mutable access to several stores goes through `ComponentRegistry::split_2_mut` …
+  `split_5_mut`.
+- Systems declare read/write access through dynamic masks; the scheduler derives RAW/WAR/WAW conflict
+  edges automatically. Runtime-plugin systems use `SystemId::Custom(u32)` and
+  `Scheduler::run_tick_with`.
+- **MUST NOT** reintroduce hard-coded `ComponentKind` enums or type-switch dispatch.
+
+### Declarative reflection
+- Inspection metadata lives **inline** in the store declaration via the optional
+  `reflect("DisplayName") { ... }` (or `reflect_table(...)`) block of `define_soa_store!`,
+  `define_packed_store!`, and `impl_erased_store!`.
+- Each entry maps a short field name to a `FieldKind` (`Float { min, max }`, `Int { min, max }`,
+  `Bool`, `Enum(&'static [&'static str])`, `ReadOnly`) with `get`/`set` closures that clamp values.
+- `inspector/reflect.rs` is generic: it lists `world.components_on(entity)` and calls
+  `type_name()`, `field_schema()`, `read_field(...)`, `write_field(...)`. It knows no concrete
+  component types, so plugin components appear in the Inspector automatically. Keep it that way.
+
+### ECS-first & user-editable rule
+**All engine, rendering, physics, camera, lighting, GI, and scene features MUST be exposed through ECS
+components and remain editable in the Inspector.** No hidden renderer-only knobs for user-facing behavior.
+
+### Recipe: add a new ECS component
+1. Define the component struct and its store with `define_soa_store!` or `define_packed_store!`,
+   including a `reflect("Name") { ... }` block for every user-editable field (clamp ranges in `set`).
+2. Register it in `World` initialization; for a built-in, add a field to `BuiltinIds` and an O(1) accessor.
+3. Ensure insertion/removal keeps the entity's `ComponentMask` bit in sync (use the `World` APIs, not raw store mutation).
+4. If behavior is needed, add a system with declared read/write access (built-in `SystemId` or `SystemId::Custom`),
+   ordered via scheduler dependencies.
+5. If the component affects rendering, extract it into `RenderSnapshot`.
+6. Add tests (unit + integration), run the full gate set (Section 11), and update this file if conventions change.
+
+### Recipe: add a new system
+1. Write the system as a function over `World` (use `split_*_mut` for multiple mutable stores).
+2. Register it with its `SystemId` and read/write `ComponentMask`s; rely on automatic conflict edges.
+3. Keep it allocation-free per tick; use the scheduler's temporary write buffers / command buffers for deferred writes.
+4. Test ordering and effects; run clippy/tests/coverage.
+
+---
+
+## 6. Procedural Mesh Engine & Asset Handles
+
+- `MeshHandle { index: u32, generation: u32 }` is an 8-byte `Copy` generational reference. Stale handles
+  (after removal or slot reuse) fail the generation check and return `None`.
+- `World::meshes: MeshAssets` is the central slotmap. API: `insert_procedural(name, ProceduralMesh)`,
+  `insert(name, desc, MeshData)`, `get(handle)`, `remove(handle)`, `revision()`, `snapshot()`,
+  `snapshot_ref()`. `BuiltinMeshes` holds `unit_box`, `quad`, `cylinder`, `sphere`, `capsule`,
+  `chamfer_cube`.
+- Entities reference meshes through the `MeshRenderer` component
+  (`mesh: MeshHandle`, `visible`, `cast_shadows`), reflected in the Inspector (`mesh_index`, `visible`, …).
+  Entities MUST NOT own duplicated vertex buffers.
+- Any mutation bumps `MeshAssets::revision()`; snapshot sharing and GPU re-upload are revision-driven
+  (Section 4). The renderer batches instances per mesh using `RenderSnapshot::instance_meshes`.
+- Current `ProceduralMesh` variants: `Box { half_extents }` (pure sharp box), `Quad { width, depth }`,
+  `Cylinder { radius, height, segments }`, `Sphere { radius, rings, segments }`,
+  `Capsule { radius, half_height, rings, segments }`, `ChamferCube { morph }`.
+- Geometry must have outward unit normals and consistent winding; sizes in meters.
+
+### Recipe: add a new procedural mesh type
+1. Add a `generate_<shape>(...)` function in `mesh/primitives.rs` returning `MeshData` (indexed triangles,
+   positions + normals, outward winding).
+2. Add a `ProceduralMesh::<Shape> { ... }` variant, handle it in `generate_mesh` and `kind_name`, and
+   re-export the generator from `mesh/mod.rs`.
+3. If it is a built-in, add it to `BuiltinMeshes` and register it in `MeshAssets::new`.
+4. If it is collidable, provide exact collider extents (Section 8) and an exact SDF/voxelization for VXGI.
+5. Insert it with `insert_procedural`, attach `MeshRenderer` + `PbrMaterial` (+ collider) to entities.
+6. Add tests for vertex/index counts, normals, winding, bounds, and stale-handle behavior.
+
+---
+
+## 7. Rendering, Shaders, Physical PBR & Single-Bounce VXGI
+
+### Unlit-free physical PBR + emission (strict)
+- **All illumination MUST be physically driven through PBR materials and emissive surfaces**, including
+  in-world UI panels, buttons, sliders, and SDF text.
+- **No fake unlit shortcuts**, no physically implausible screen-space or stencil hacks, no constant-color
+  overrides to fake lighting.
+
+### PBR BSDF (`pbr.wgsl`)
+Multi-scattering GGX, height-correlated isotropic/anisotropic GGX, Frostbite rough diffuse,
+`KHR_materials_specular`, clearcoat, sheen, thin-film iridescence, subsurface, and HDR emission.
+All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
+
+### Hybrid GI
+- High-frequency diffuse: 32-bit visibility-bitmask GTAO/SSGI with bent normals.
+- Low-frequency diffuse: 5-cone diffuse voxel cone tracing over the 64³ radiance volume (Beer-Lambert).
+- High-frequency specular: linear-Z Hi-Z SSR.
+- Low-frequency specular: 1-cone specular VXGI blended into the procedural `Skybox` IBL.
+
+### Single-bounce VXGI (strict)
+- Voxel GI is **single-bounce by design**. `gi_voxel.wgsl` writes direct sun/fill lighting (voxel-shadowed),
+  emissive self-radiance, and one analytic bounce from emissive meshes/quads. **No temporal or iterative
+  multi-bounce feedback** may be added.
+- If GI looks too weak, **tune the exposed single-bounce constants** instead of adding bounces:
+  `GlobalIllumination::voxel_diffuse_intensity` (`vox_diff`), `voxel_specular_intensity` (`vox_spec`),
+  and `voxel_bounce_strength` (`vox_bounce`, a single-bounce emissive gain), all Inspector-editable
+  (range 0..8).
+
+### Math & blending invariants (verify before touching GI)
+- **Lambertian BRDF factor:** outgoing radiance is `L_o = albedo / PI * E`. Apply `1/PI` exactly once;
+  never attenuate twice with `1/PI`, and never drop it.
+- Diffuse cone results are average radiance: `E = PI * L_avg`, so `albedo/PI * E = albedo * L_avg`.
+- Voxel cones already integrate occlusion. Do not multiply the voxel bounce by GTAO/AO a second time;
+  AO modulates the sky/ambient part only.
+- Cone occlusion uses an opacity-conservative weight so thin voxelized walls (e.g. Cornell walls thinner
+  than one voxel) fully block light; **unoccluded sky must not leak into interiors**.
+- Specular VXGI/SSR blending is a non-additive confidence mix that falls back to sky IBL, modulated by
+  specular occlusion; keep energy conservation.
+- Keep premultiplied radiance/opacity conventions consistent between voxelization, mip generation,
+  cone tracing, and compositing.
+- Normals are unit length and point outward; the voxel grid is axis-aligned and measured in meters.
+
+### Uniform layouts
+- `renderer/uniforms.rs` defines the CPU-side layouts; every shader declares a matching `Uniforms`
+  struct (e.g. `gi_params0 = (enabled, voxel_diffuse_intensity, voxel_specular_intensity,
+  voxel_bounce_strength)`, `cam_params = (exposure, tan(fov_y/2), near, output_is_srgb)`).
+- Any uniform change MUST be mirrored in **all** shaders that declare it and on the Rust side, with
+  matching offsets, sizes, and alignment (std140-style 16-byte vectors).
+
+### Render graph
+- Passes are declared in `render_graph.rs` with typed resources; dependencies are synthesized, cycles
+  detected, and unused passes culled (disabling GI culls GI/Hi-Z/voxel/history passes). Keep the graph
+  cached and allocation-free per frame.
+
+### How to add or modify shaders safely
+1. Put the file in `rust/shaders/` and load it with `include_str!("../../shaders/<name>.wgsl")`.
+2. Register it in `rust/tests/wgsl.rs` so `naga` parses and validates it.
+3. Keep uniform/binding layouts consistent with `renderer/uniforms.rs` and bind-group layouts.
+4. Respect the PBR, single-bounce, and math invariants above.
+5. Run host tests and both clippy targets; WGSL errors surface at pipeline creation on device, so
+   validation tests are mandatory.
+
+---
+
+## 8. Physics, Collision & Locomotion Invariants
+
+Use **reference-grade analytical algorithms**; do not replace them with coarse approximations.
+
+- **Capsule–OBB:** exact analytical test with **12-axis SAT** (6 box face normals + 6 segment-edge cross
+  products) in `physics/gjk_epa.rs`; analytical fast paths also exist for Sphere–OBB and Capsule–Capsule.
+- **GJK + EPA** handles general convex pairs (e.g. OBB–OBB). **EPA winding invariant:** expansion faces
+  preserve the exact silhouette edge winding `(i0, i1, i2)` and never flip, keeping polytope orientation
+  consistent.
+- The **player capsule stays upright** (no tilt); locomotion is capsule-based.
+- **`move_and_slide`** (`physics/world.rs`):
+  - **Stop-on-slope:** when standing still horizontally on a walkable surface or cube edge, depenetrate
+    **vertically along `up`** and cancel downward velocity, so gravity never turns into sideways sliding.
+  - Otherwise depenetrate along the MTV normal and clip velocity against up to **3 contact planes**
+    (Quake-style plane -> crease -> corner).
+- **Exact collider-to-mesh extents:** collider half-extents MUST match the rendered mesh bounds
+  (e.g. a 1×1×1 m `Box` uses `half_extents = 0.5`). Never let visuals and collision disagree.
+- **Parented colliders:** world collider collection composes ancestor transforms through
+  `entity_world_trs` (`ParentingStore` hierarchy), and newly parented colliders must have composed world
+  transforms immediately.
+- Locomotion modes (`LocomotionMode`): `Walk = 0`, plus Fly, NoClip, ZeroG (`LOCOMOTION_MODES`).
+  Walk includes gravity, coyote time, jump buffering, slope-limited grounding, and step-up.
+
+---
+
+## 9. Camera, Input, UI & Inspector Conventions
+
+- **FOV:** default **vertical FOV is 90°** (`DEFAULT_FOV_Y_DEG = 90.0`), editable as `fov_deg` (20..120).
+- **Rotation pivot:** in WALK mode the look rotation pivots about the **vertical axis through the player's
+  feet**, not around an offset near the eyes. `camera_eye_from_feet_pivot(body_pos, look_rot, eye_height)`
+  computes the feet pivot as `body_pos - up * eye_height` and places the eye at
+  `feet + up * eye_height` (default `eye_height = 1.30` m). The eye offset is applied upright in world
+  space; yaw turns around the feet axis and pitch only tilts the view. Never reintroduce an eye-centered
+  pitch offset that swings the body.
+- Fly/NoClip/ZeroG modes follow the same upright, user-friendly camera conventions.
+- **Touch controls:** left virtual joystick for movement, drag for look, tap for UI/Inspector selection,
+  on-screen jump/mode/reset controls. Input crosses to the engine through lock-free bridges.
+- **In-world UI** is rendered through PBR + emission like everything else.
+- **Inspector:** two-pane in-world canvas with hierarchy breadcrumbs (`Root › Parent › Child`),
+  generic reflection of all components on the selected entity, and native Android keyboard numeric editing.
+- Every user-facing feature SHOULD be discoverable and adjustable in the Inspector.
+
+---
+
+## 10. Error Handling, Panic Safety & Diagnostics
+
+- All fallible subsystems use the typed **`thiserror`** hierarchy in `rust/src/error.rs`:
+  `EcsError`, `PhysicsError`, `RenderGraphError`, `RendererError`, `LoggingError`, and top-level
+  `EngineError` (alias `MonoidError`) with `#[from]` conversions.
+- **Never introduce `anyhow`** (or stringly-typed error plumbing) into the crate.
+- Avoid `unwrap`/`expect`/`panic!` on runtime paths that can receive external input; propagate typed errors.
+- **Logging:** `MonoidLogger` (`logging.rs`) implements structured `log::Log` with:
+  - a 512-entry in-memory crash ring buffer,
+  - a rotating file sink (`monoid.log` -> `monoid.1.log`, …),
+  - a panic hook,
+  - `guard_boundary` `catch_unwind` wrappers at JNI and engine-thread boundaries,
+  - standalone `crash-<timestamp>.log` dumps.
+- On Android, logs and crash dumps are written under the app's external files directory
+  (`Android/data/com.styx.pbrviz/files/logs/`).
+
+---
+
+## 11. Testing, Coverage, Linting, Hooks & CI Gates
+
+### Toolchain & lints
+- Toolchain pinned to **Rust 1.85.1** in `rust-toolchain.toml` (with clippy); CI uses the same version.
+  Bump both together and fix newly surfaced lints.
+- `rust/Cargo.toml`: `[lints.clippy] all = "deny"` and `[lints.rust] warnings = "deny"`.
+- Every change MUST pass with **0 warnings** on **both** targets:
+  ```bash
+  cd rust
+  cargo clippy --all-targets -- -D clippy::all -D warnings
+  cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
+  ```
+- **Zero `#[allow(clippy::all)]`** (and no blanket warning suppression). Narrow, justified
+  `#[allow(clippy::too_many_arguments)]` exists in a few places; do not widen it.
+
+### Tests
+- Unit tests live inline in `rust/src/**`; integration tests live in `rust/tests/`
+  (`ecs.rs`, `integration_engine.rs`, per-version `v*.rs`, and `wgsl.rs` for naga WGSL validation).
+- Must pass 100%:
+  ```bash
+  cd rust && RUSTFLAGS="-D warnings" cargo test
+  cd rust && cargo test --release
+  ```
+- New features and bug fixes MUST add regression tests.
+
+### Coverage
+- `./scripts/coverage.sh` (cargo-llvm-cov) enforces `codecov.yml` targets:
+  **unit (`--lib`) >= 75%**, **integration (`--test '*'`) >= 50%**. `android.rs` and tests are ignored.
+
+### Hooks & CI
+- Install hooks once per clone: `./scripts/install-hooks.sh` (sets `core.hooksPath=.githooks`).
+- `.githooks/pre-commit` runs clippy on host (+ Android target if installed) when staged changes touch
+  `rust/`, `.githooks/`, `.github/`, or `scripts/install-hooks`. Do not bypass it with `--no-verify`.
+- `.github/workflows/ci.yml` runs on pushes and PRs to `main`: clippy job (host + Android target), then
+  debug + release tests and coverage upload to Codecov. **CI must be green** after pushing.
+
+### Full local gate
+```bash
+cd rust
+cargo clippy --all-targets -- -D clippy::all -D warnings
+cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
+RUSTFLAGS="-D warnings" cargo test && cargo test --release
+cd .. && ./scripts/coverage.sh
+```
+
+---
+
+## 12. Android Build, JNI Bridge, Packaging & Release Checklist
+
+- Package: **`com.styx.pbrviz`**; app label: **`MonoidEngine`**; ABI: **`arm64-v8a`**;
+  **`minSdk 26`**, **`targetSdk 35`**.
+- Rust crate `pbrviz` builds `libpbrviz.so` (cdylib) for `aarch64-linux-android`.
+  `rust/.cargo/config.toml` sets the Android linker and 16 KB page-size link flags; point the linker at the
+  local NDK clang for your environment (keep machine-specific paths out of docs).
+- JNI bridge: `android/src/com/styx/pbrviz/NativeBridge.java` <-> `rust/src/android.rs`
+  (`nativeCreate`, `nativeSurfaceCreated/Changed/Destroyed`, `nativeRender`, input, pointer, keyboard
+  edit, and logging entry points). `MainActivity` hosts the `SurfaceView` and IME; `JoystickView` is the
+  virtual joystick. Keep Java <-> Rust signatures in sync.
+- `./build.sh` runs host tests, cross-compiles the release library, compiles Java, dexes, links the
+  manifest, packages, aligns, signs, and verifies the APK.
+
+### Release checklist
+1. Run the full local gate (Section 11).
+2. Bump `android:versionCode` and `android:versionName` in `android/AndroidManifest.xml` (and the
+   output APK name in `build.sh`) for each release.
+3. Build with `./build.sh`.
+4. Sign with the release keystore kept locally (keystores are gitignored; never commit keystores or passwords).
+5. Verify: `apksigner verify --verbose --print-certs <apk>` must report **v2 and/or v3 signature: true**.
+6. Check `unzip -l <apk>` contains `lib/arm64-v8a/libpbrviz.so` and `classes.dex`.
+7. Commit to `main`, push, and confirm GitHub Actions CI is green.
+
+---
+
+## 13. Standing Engineering Workflow & Git Discipline
+
+- **Single repository:** always work inside this one git repository on `main`. **Never duplicate project
+  folders per version**; use commits for history.
+- Make focused, descriptive commits; push to `origin main` only when gates pass.
+- Do not commit build outputs, APKs, coverage files, or keystores (see `.gitignore`).
+- **Full-pass rule:** when asked for refactoring, optimizations, polish, or improvements alongside specific
+  features, perform a **complete pass across the project**, not only the named features or a partial cleanup.
+- Keep public-repo hygiene: no secrets, credentials, or personal/machine-local paths in committed files.
+- Update `AGENTS.md` per Section 1 whenever policies or facts change.
+
+---
+
+## 14. Code Style & Quality Expectations
+
+- Idiomatic, safe Rust; minimize `unsafe` and document its invariants.
+- Data-oriented SoA layouts; avoid per-frame heap allocations and cloning large buffers (share via `Arc`).
+- Descriptive names; module-level `//!` docs explaining purpose and invariants.
+- Comments explain *why* (math derivations, invariants), not *what*.
+- Keep dependencies minimal; justify any new crate.
+
+---
+
+## 15. Common Pitfalls & Anti-Patterns
+
+| Pitfall | Correct approach |
+| --- | --- |
+| Double `1/PI` (or missing `1/PI`) in diffuse GI | Apply the Lambertian `albedo/PI` factor exactly once |
+| Multiplying voxel bounce by AO again | Voxel cones already integrate occlusion; AO only on sky/ambient |
+| Adding multi-bounce / temporal feedback to VXGI | Keep single bounce; tune `vox_diff`, `vox_spec`, `vox_bounce` |
+| Unoccluded sky leaking into interiors | Keep opacity-conservative cone occlusion for thin walls |
+| Unlit materials or stencil/screen hacks for UI or highlights | Use PBR + emission |
+| Collider extents not matching mesh extents | Exact collider-to-mesh sizing |
+| Parented collider using local transform | Compose ancestors via `entity_world_trs` |
+| Camera pitch orbiting around the eyes | Pivot about the vertical axis through the feet |
+| Changing FOV default away from 90° without a decision | Default vertical FOV is 90° |
+| Hard-coding `ComponentKind` enums | Use the dynamic `ComponentRegistry` + `ComponentId` |
+| Per-type Inspector code | Keep `inspector/reflect.rs` generic over `ErasedStore` |
+| Entities owning duplicated mesh buffers | Reference `MeshHandle` via `MeshRenderer` |
+| Introducing `anyhow` | Use the `thiserror` hierarchy in `error.rs` |
+| `#[allow(clippy::all)]` or warning suppression | Fix the lint |
+| Panics crossing JNI | Wrap boundaries in `guard_boundary` |
+| Copying folders for versions | Commit in the single git repo |
+| Uniform layout changed in one shader only | Update all shaders + `renderer/uniforms.rs` |
+| Committing secrets or local absolute paths | Keep them out of the repository |
+
+---
+
+## 16. Known Discrepancies
+
+- `README.md` still lists pre-submodule paths (`rust/src/ecs.rs`, `rust/src/ui.rs`,
+  `rust/src/inspector.rs`, `rust/src/renderer.rs`) and an outdated test count; the actual layout is the
+  submodule tree documented in Section 3. (Observed 2026-12-24.)
