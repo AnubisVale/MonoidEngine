@@ -68,7 +68,7 @@ fn per_entity_material_is_independent_in_snapshot() {
     assert!(apply_field_edit(&mut w, fid(s.child_cube, ComponentKind::PbrMaterial, 4), FieldValue::Float(0.1)));
     assert!(apply_field_edit(&mut w, fid(s.child_cube, ComponentKind::PbrMaterial, 9), FieldValue::Float(2.5)));
     let sn = snap(&w);
-    assert_eq!(sn.instances.len(), 9);
+    assert_eq!(sn.instances.len(), 11);
     let main = sn.instances.iter().find(|i| close(i.material.base_color[3], 1.0)).expect("main cube keeps metallic 1");
     let child = sn.instances.iter().find(|i| close(i.material.base_color[3], 0.1)).expect("child cube metallic 0.1");
     assert!(close(main.material.emissive[0], 0.0));
@@ -195,12 +195,12 @@ fn despawn_removes_new_scene_components() {
     w.despawn_recursive(s.skybox);
     w.despawn(s.fill_light);
     assert!(w.materials.dense_of(s.child_cube).is_none());
-    assert_eq!(w.materials.len(), 8);
+    assert_eq!(w.materials.len(), 10);
     assert!(w.skyboxes.dense_of(s.skybox).is_none());
     assert_eq!(w.lights.len(), 2);
     let sn = snap(&w);
     assert_eq!(sn.light_count, 2);
-    assert_eq!(sn.instances.len(), 8);
+    assert_eq!(sn.instances.len(), 10);
     assert_eq!(sn.skybox, Skybox::default()); // falls back to defaults when no Skybox exists
     w.despawn(s.player);
     assert!(w.cameras.dense_of(s.player).is_none());

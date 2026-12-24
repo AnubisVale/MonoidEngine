@@ -132,7 +132,7 @@ pub struct SceneEntities {
     pub main_cube: Entity,
     pub child_cube: Entity,
     pub floor: Entity,
-    pub test_objects: [Entity; 6],
+    pub test_objects: [Entity; 8],
     pub player: Entity,
     pub canvas: Entity,
     pub inspector_canvas: Entity,
@@ -186,7 +186,7 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         clearcoat: 0.15,
         clearcoat_roughness: 0.20,
         ior: 1.5,
-        emissive: [0.0; 3],
+        ..Default::default()
     });
     // 6 diverse PBR & emissive test objects resting flush on the 10x10 Floor (top y = -1.54, scale = 0.64 -> center y = -1.22).
     let spawn_prop = |world: &mut World, name: &str, pos: Vec3, yaw: f32, mat: PbrMaterial| {
@@ -205,27 +205,38 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     let test_objects = [
         spawn_prop(world, "Mirror Chrome", Vec3::new(-1.60, -1.22, -1.50), 0.35, PbrMaterial {
             base_color: [0.95, 0.96, 0.98].map(srgb_to_linear), hue: 210.0,
-            metallic: 1.0, roughness: 0.05, clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5, emissive: [0.0; 3],
+            metallic: 1.0, roughness: 0.05, ..Default::default()
         }),
         spawn_prop(world, "Brushed Copper", Vec3::new(-0.55, -1.22, -2.00), -0.25, PbrMaterial {
             base_color: [0.92, 0.48, 0.34].map(srgb_to_linear), hue: 14.0,
-            metallic: 1.0, roughness: 0.28, clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5, emissive: [0.0; 3],
+            metallic: 1.0, roughness: 0.28, anisotropy: 0.78, anisotropy_rotation: 30.0, ..Default::default()
         }),
         spawn_prop(world, "Rough Gunmetal", Vec3::new(0.55, -1.22, -2.00), 0.40, PbrMaterial {
             base_color: [0.38, 0.40, 0.44].map(srgb_to_linear), hue: 220.0,
-            metallic: 0.95, roughness: 0.62, clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5, emissive: [0.0; 3],
+            metallic: 0.95, roughness: 0.62, ..Default::default()
         }),
         spawn_prop(world, "Clearcoat Ruby", Vec3::new(1.60, -1.22, -1.50), -0.35, PbrMaterial {
             base_color: [0.78, 0.06, 0.08].map(srgb_to_linear), hue: 358.0,
-            metallic: 0.0, roughness: 0.42, clearcoat: 1.0, clearcoat_roughness: 0.06, ior: 1.5, emissive: [0.0; 3],
+            metallic: 0.0, roughness: 0.42, clearcoat: 1.0, clearcoat_roughness: 0.06, clearcoat_ior: 1.65,
+            subsurface: 0.35, subsurface_color: [0.95, 0.12, 0.08], ..Default::default()
         }),
         spawn_prop(world, "Matte Ceramic", Vec3::new(-1.25, -1.22, 1.55), 0.20, PbrMaterial {
             base_color: [0.85, 0.78, 0.68].map(srgb_to_linear), hue: 35.0,
-            metallic: 0.0, roughness: 0.88, clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5, emissive: [0.0; 3],
+            metallic: 0.0, roughness: 0.88, ..Default::default()
         }),
         spawn_prop(world, "Emissive Beacon", Vec3::new(1.25, -1.22, 1.55), -0.20, PbrMaterial {
             base_color: [0.12, 0.75, 0.95].map(srgb_to_linear), hue: 194.0,
-            metallic: 0.0, roughness: 0.35, clearcoat: 0.0, clearcoat_roughness: 0.1, ior: 1.5, emissive: [0.35, 3.2, 4.5],
+            metallic: 0.0, roughness: 0.35, emissive: [0.35, 3.2, 4.5], ..Default::default()
+        }),
+        spawn_prop(world, "Iridescent Titanium", Vec3::new(-2.35, -1.22, 0.20), 0.45, PbrMaterial {
+            base_color: [0.74, 0.76, 0.80].map(srgb_to_linear), hue: 215.0,
+            metallic: 0.95, roughness: 0.18,
+            iridescence: 1.0, iridescence_ior: 1.6, iridescence_thickness_nm: 420.0, ..Default::default()
+        }),
+        spawn_prop(world, "Velvet Plum", Vec3::new(2.35, -1.22, 0.20), -0.45, PbrMaterial {
+            base_color: [0.22, 0.06, 0.28], hue: 290.0,
+            metallic: 0.0, roughness: 0.85,
+            sheen_color: [0.95, 0.55, 0.90], sheen_roughness: 0.35, ..Default::default()
         }),
     ];
     // Player camera entity: at (0, 0, 4.2) looking down -Z so both cubes are in frame. Free-fly, no gravity.
@@ -632,7 +643,7 @@ mod tests {
         e.consumer.update();
         let s = e.consumer.read().clone();
         assert!(s.entity_count > 10, "cubes + player + material editor canvas UI");
-        assert_eq!(s.instances.len(), 9);
+        assert_eq!(s.instances.len(), 11);
         assert!(!s.ui_instances.is_empty(), "in-world UI instances published");
         assert!(s.ui_hit_targets.len() >= 9, "material editor + inspector interactive targets");
         assert!(s.tick_count > 5, "ticks {}", s.tick_count);

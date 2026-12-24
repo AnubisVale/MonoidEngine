@@ -1,4 +1,5 @@
 use crate::engine::{InstanceData, RenderSnapshot};
+use crate::render_graph::{build_engine_frame_graph, CompiledGraph, FramePassKey};
 use crate::font_sdf::generate_sdf_atlas;
 use crate::mesh::{self, MorphVertex as Vertex};
 use crate::scene::MAX_LIGHTS;
@@ -306,7 +307,10 @@ pub struct Core {
     ubuf: wgpu::Buffer,
     linear_sampler: wgpu::Sampler,
     // MRT forward pass (fixed offscreen formats)
+    fwd_layout: wgpu::BindGroupLayout,
     fwd_bind: wgpu::BindGroup,
+    font_view: wgpu::TextureView,
+    font_sampler: wgpu::Sampler,
     pbr_pipe: wgpu::RenderPipeline,
     sky_pipe: wgpu::RenderPipeline,
     ui_pipe: wgpu::RenderPipeline,
@@ -350,6 +354,10 @@ pub struct Core {
     // Scratch CPU vecs for voxelization (zero per-frame alloc)
     scratch_meshes: Vec<VoxelMesh>,
     scratch_quads: Vec<VoxelQuad>,
+    // Compiled declarative render graph (zero per-frame heap alloc; recompiled only on mode/size change)
+    frame_graph: CompiledGraph<FramePassKey>,
+    frame_graph_gi: bool,
+    frame_graph_dims: (u32, u32),
     frame_idx: u32,
     pub backend_info: String,
 }
@@ -676,12 +684,20 @@ impl Renderer {
         });
 
         // ---- 1. Forward MRT pipelines ----
+        let instance_capacity = 64usize;
+        let instances = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance storage buffer"),
+            size: (instance_capacity * std::mem::size_of::<InstanceData>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let fwd_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fwd_bgl"),
             entries: &[
                 bgl_uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 bgl_tex2d(1, wgpu::ShaderStages::FRAGMENT, true),
                 bgl_sampler(2, wgpu::ShaderStages::FRAGMENT),
+                bgl_storage_ro(3, wgpu::ShaderStages::VERTEX_FRAGMENT),
             ],
         });
         let fwd_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -691,6 +707,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&font_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&font_sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: instances.as_entire_binding() },
             ],
         });
         let pbr_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -715,13 +732,11 @@ impl Renderer {
             Some(wgpu::ColorTargetState { format: COAT_FMT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
         ];
         let vattrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3, 4 => Float32x3, 5 => Float32x4, 6 => Float32x2];
-        let iattrs = wgpu::vertex_attr_array![7 => Float32x4, 8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32, 12 => Float32x3, 13 => Float32x4, 14 => Float32x4, 15 => Float32x4];
         let vbl = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vattrs };
-        let ibl = wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<InstanceData>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &iattrs };
         let pbr_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pbr_mrt"),
             layout: Some(&fwd_pl),
-            vertex: wgpu::VertexState { module: &pbr_shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[vbl, ibl] },
+            vertex: wgpu::VertexState { module: &pbr_shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[vbl] },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(wgpu::Face::Back), front_face: wgpu::FrontFace::Ccw, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Less, stencil: Default::default(), bias: Default::default() }),
             multisample: Default::default(),
@@ -956,13 +971,7 @@ impl Renderer {
 
         // ---- 6. Geometry & Instance Buffers ----
         let cube = upload(&device, &mesh::morph_mesh());
-        let instance_capacity = 64usize;
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("instance model matrices"),
-            size: (instance_capacity * std::mem::size_of::<InstanceData>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let frame_graph = build_engine_frame_graph(1, 1, true).expect("default frame graph compiles");
         let ui_instance_capacity = 256usize;
         let ui_instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui pbr instances"),
@@ -984,7 +993,10 @@ impl Renderer {
             queue,
             ubuf,
             linear_sampler,
+            fwd_layout,
             fwd_bind,
+            font_view,
+            font_sampler,
             pbr_pipe,
             sky_pipe,
             ui_pipe,
@@ -1022,6 +1034,9 @@ impl Renderer {
             _font_tex: font_tex,
             scratch_meshes: Vec::with_capacity(64),
             scratch_quads: Vec::with_capacity(256),
+            frame_graph,
+            frame_graph_gi: true,
+            frame_graph_dims: (1, 1),
             frame_idx: 0,
             backend_info,
         });
@@ -1168,10 +1183,20 @@ impl Renderer {
         if count > core.instance_capacity {
             core.instance_capacity = count.next_power_of_two();
             core.instances = core.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("instance model matrices"),
+                label: Some("instance storage buffer"),
                 size: (core.instance_capacity * std::mem::size_of::<InstanceData>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
+            });
+            core.fwd_bind = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("fwd_bg"),
+                layout: &core.fwd_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: core.ubuf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&core.font_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&core.font_sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: core.instances.as_entire_binding() },
+                ],
             });
         }
         if count > 0 {
@@ -1284,131 +1309,152 @@ impl Renderer {
             core.queue.write_buffer(&core.voxel_counts_buf, 0, bytemuck::bytes_of(&vc));
         }
 
-        let mut enc = core.device.create_command_encoder(&Default::default());
+        // Recompile the declarative Render Graph ONLY when GI mode or resolution changes (zero hot-path alloc).
+        if core.frame_graph_gi != gi_enabled || core.frame_graph_dims != (fw, fh) {
+            core.frame_graph = build_engine_frame_graph(fw, fh, gi_enabled).expect("engine frame graph valid");
+            core.frame_graph_gi = gi_enabled;
+            core.frame_graph_dims = (fw, fh);
+        }
 
-        // ---- PASS 1: Offscreen MRT Forward Pass (Direct PBR + Emission + G-Buffer) ----
-        {
-            let clear0 = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("mrt_forward"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment { view: &s.targets.direct_hdr_view, resolve_target: None, ops: clear0, depth_slice: None }),
-                    Some(wgpu::RenderPassColorAttachment { view: &s.targets.g_normal_rough_view, resolve_target: None, ops: clear0, depth_slice: None }),
-                    Some(wgpu::RenderPassColorAttachment { view: &s.targets.g_albedo_metal_view, resolve_target: None, ops: clear0, depth_slice: None }),
-                    Some(wgpu::RenderPassColorAttachment { view: &s.targets.g_coat_ior_view, resolve_target: None, ops: clear0, depth_slice: None }),
-                ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &s.targets.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            rp.set_bind_group(0, &core.fwd_bind, &[]);
-            rp.set_pipeline(&core.sky_pipe);
-            rp.draw(0..3, 0..1);
-            if count > 0 {
-                rp.set_pipeline(&core.pbr_pipe);
-                rp.set_vertex_buffer(0, core.cube.vb.slice(..));
-                rp.set_index_buffer(core.cube.ib.slice(..), wgpu::IndexFormat::Uint32);
-                rp.set_vertex_buffer(1, core.instances.slice(..));
-                rp.draw_indexed(0..core.cube.count, 0, 0..count as u32);
+        let mut enc = core.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pbrviz v14 frame") });
+        struct PassCtx<'a> {
+            enc: &'a mut wgpu::CommandEncoder,
+            swap_view: &'a wgpu::TextureView,
+            targets: &'a GiTargets,
+            fw: u32,
+            fh: u32,
+            count: usize,
+            ui_count: usize,
+            ping: usize,
+        }
+        let mut ctx = PassCtx {
+            enc: &mut enc,
+            swap_view: &swap_view,
+            targets: &s.targets,
+            fw,
+            fh,
+            count,
+            ui_count,
+            ping,
+        };
+
+        core.frame_graph.execute(&mut ctx, |pass, ctx| match pass {
+            FramePassKey::ForwardMrt => {
+                let clear0 = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store };
+                let mut rp = ctx.enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ForwardMrtPass"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment { view: &ctx.targets.direct_hdr_view, resolve_target: None, ops: clear0, depth_slice: None }),
+                        Some(wgpu::RenderPassColorAttachment { view: &ctx.targets.g_normal_rough_view, resolve_target: None, ops: clear0, depth_slice: None }),
+                        Some(wgpu::RenderPassColorAttachment { view: &ctx.targets.g_albedo_metal_view, resolve_target: None, ops: clear0, depth_slice: None }),
+                        Some(wgpu::RenderPassColorAttachment { view: &ctx.targets.g_coat_ior_view, resolve_target: None, ops: clear0, depth_slice: None }),
+                    ],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &ctx.targets.depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                rp.set_bind_group(0, &core.fwd_bind, &[]);
+                rp.set_pipeline(&core.sky_pipe);
+                rp.draw(0..3, 0..1);
+                if ctx.count > 0 {
+                    rp.set_pipeline(&core.pbr_pipe);
+                    rp.set_vertex_buffer(0, core.cube.vb.slice(..));
+                    rp.set_index_buffer(core.cube.ib.slice(..), wgpu::IndexFormat::Uint32);
+                    rp.draw_indexed(0..core.cube.count, 0, 0..ctx.count as u32);
+                }
+                if ctx.ui_count > 0 {
+                    rp.set_pipeline(&core.ui_pipe);
+                    rp.set_vertex_buffer(0, core.ui_instances.slice(..));
+                    rp.draw(0..6, 0..ctx.ui_count as u32);
+                }
             }
-            if ui_count > 0 {
-                rp.set_pipeline(&core.ui_pipe);
-                rp.set_vertex_buffer(0, core.ui_instances.slice(..));
-                rp.draw(0..6, 0..ui_count as u32);
+            FramePassKey::HiZPyramid => {
+                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("HiZPyramidPass"), timestamp_writes: None });
+                cp.set_pipeline(&core.hiz_copy_pipe);
+                cp.set_bind_group(0, &ctx.targets.hiz_copy_bind, &[]);
+                cp.dispatch_workgroups((ctx.fw + 7) / 8, (ctx.fh + 7) / 8, 1);
+
+                cp.set_pipeline(&core.hiz_down_pipe);
+                let mut mw = ctx.fw;
+                let mut mh = ctx.fh;
+                for bg in &ctx.targets.hiz_down_binds {
+                    mw = (mw / 2).max(1);
+                    mh = (mh / 2).max(1);
+                    cp.set_bind_group(0, bg, &[]);
+                    cp.dispatch_workgroups((mw + 7) / 8, (mh + 7) / 8, 1);
+                }
             }
-        }
-
-        // ---- PASS 2: Hi-Z Min-Depth Pyramid ----
-        {
-            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hiz"), timestamp_writes: None });
-            cp.set_pipeline(&core.hiz_copy_pipe);
-            cp.set_bind_group(0, &s.targets.hiz_copy_bind, &[]);
-            cp.dispatch_workgroups((fw + 7) / 8, (fh + 7) / 8, 1);
-
-            cp.set_pipeline(&core.hiz_down_pipe);
-            let mut mw = fw;
-            let mut mh = fh;
-            for bg in &s.targets.hiz_down_binds {
-                mw = (mw / 2).max(1);
-                mh = (mh / 2).max(1);
-                cp.set_bind_group(0, bg, &[]);
-                cp.dispatch_workgroups((mw + 7) / 8, (mh + 7) / 8, 1);
+            FramePassKey::VoxelInject => {
+                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("VoxelInjectPass"), timestamp_writes: None });
+                cp.set_pipeline(&core.voxel_inject_pipe);
+                cp.set_bind_group(0, &core.voxel_inject_binds[ctx.ping], &[]);
+                cp.dispatch_workgroups(VOXEL_DIM / 4, VOXEL_DIM / 4, VOXEL_DIM / 4);
             }
-        }
-
-        // ---- PASS 3: 3D Radiance Voxelization + Mipmap Chain (64^3 -> 2^3) ----
-        if gi_enabled {
-            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("voxel_gi"), timestamp_writes: None });
-            cp.set_pipeline(&core.voxel_inject_pipe);
-            cp.set_bind_group(0, &core.voxel_inject_binds[ping], &[]);
-            cp.dispatch_workgroups(VOXEL_DIM / 4, VOXEL_DIM / 4, VOXEL_DIM / 4);
-
-            cp.set_pipeline(&core.voxel_mip_pipe);
-            let mut dim = VOXEL_DIM;
-            for bg in &core.voxel_mip_binds[ping] {
-                dim = (dim / 2).max(1);
-                let g = (dim + 3) / 4;
-                cp.set_bind_group(0, bg, &[]);
-                cp.dispatch_workgroups(g, g, g);
+            FramePassKey::VoxelMipmap => {
+                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("VoxelMipmapPass"), timestamp_writes: None });
+                cp.set_pipeline(&core.voxel_mip_pipe);
+                let mut dim = VOXEL_DIM;
+                for bg in &core.voxel_mip_binds[ctx.ping] {
+                    dim = (dim / 2).max(1);
+                    let g = (dim + 3) / 4;
+                    cp.set_bind_group(0, bg, &[]);
+                    cp.dispatch_workgroups(g, g, g);
+                }
             }
-        }
-
-        // ---- PASS 4: Half-Res 4-Part Hybrid GI Resolve (GTAO + 5-Cone Diffuse + Hi-Z SSR + 1-Cone Specular) ----
-        {
-            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("gi_resolve"), timestamp_writes: None });
-            cp.set_pipeline(&core.gi_resolve_pipe);
-            cp.set_bind_group(0, &s.targets.gi_resolve_binds[ping], &[]);
-            cp.dispatch_workgroups((s.targets.half_w + 7) / 8, (s.targets.half_h + 7) / 8, 1);
-        }
-
-        // ---- PASS 5: Full-Res Depth+Normal Bilateral Upsample + PBR Composite -> lit_hdr ----
-        {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("gi_composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &s.targets.lit_hdr_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            rp.set_pipeline(&core.composite_pipe);
-            rp.set_bind_group(0, &s.targets.composite_bind, &[]);
-            rp.draw(0..3, 0..1);
-        }
-
-        // ---- History copy: lit_hdr -> prev_hdr (so next frame's SSR reflects full lit + emissive + GI) ----
-        enc.copy_texture_to_texture(
-            s.targets.lit_hdr_tex.as_image_copy(),
-            s.targets.prev_hdr_tex.as_image_copy(),
-            wgpu::Extent3d { width: fw, height: fh, depth_or_array_layers: 1 },
-        );
-
-        // ---- PASS 6: ACES Filmic Tone-Map -> Swapchain ----
-        if let Some(tm_pipe) = &core.tonemap_pipe {
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("tonemap"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &swap_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            rp.set_pipeline(tm_pipe);
-            rp.set_bind_group(0, &s.targets.tonemap_bind, &[]);
-            rp.draw(0..3, 0..1);
-        }
+            FramePassKey::GiResolve => {
+                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("GiResolvePass"), timestamp_writes: None });
+                cp.set_pipeline(&core.gi_resolve_pipe);
+                cp.set_bind_group(0, &ctx.targets.gi_resolve_binds[ctx.ping], &[]);
+                cp.dispatch_workgroups((ctx.targets.half_w + 7) / 8, (ctx.targets.half_h + 7) / 8, 1);
+            }
+            FramePassKey::Composite => {
+                let mut rp = ctx.enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("CompositePass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &ctx.targets.lit_hdr_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                rp.set_pipeline(&core.composite_pipe);
+                rp.set_bind_group(0, &ctx.targets.composite_bind, &[]);
+                rp.draw(0..3, 0..1);
+            }
+            FramePassKey::HistoryCopy => {
+                ctx.enc.copy_texture_to_texture(
+                    ctx.targets.lit_hdr_tex.as_image_copy(),
+                    ctx.targets.prev_hdr_tex.as_image_copy(),
+                    wgpu::Extent3d { width: ctx.fw, height: ctx.fh, depth_or_array_layers: 1 },
+                );
+            }
+            FramePassKey::ToneMap => {
+                if let Some(tm_pipe) = &core.tonemap_pipe {
+                    let mut rp = ctx.enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("ToneMapPass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: ctx.swap_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                            depth_slice: None,
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    rp.set_pipeline(tm_pipe);
+                    rp.set_bind_group(0, &ctx.targets.tonemap_bind, &[]);
+                    rp.draw(0..3, 0..1);
+                }
+            }
+        });
 
         core.queue.submit(Some(enc.finish()));
         frame.present();

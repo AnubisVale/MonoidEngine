@@ -180,7 +180,15 @@ pub const GI_FIELDS: [&str; 15] = [
     "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
     "gtgi_int", "gtgi_thick",
 ];
-pub const MAT_FIELDS: [&str; 12] = ["base.r", "base.g", "base.b", "hue", "metallic", "roughness", "clearcoat", "cc_rough", "ior", "emit.r", "emit.g", "emit.b"];
+pub const MAT_FIELDS: [&str; 30] = [
+    "base_r", "base_g", "base_b", "base_hue", "metallic", "roughness",
+    "clearcoat", "cc_rough", "ior", "emit_r", "emit_g", "emit_b",
+    "cc_ior", "spec_wt", "spec_r", "spec_g", "spec_b",
+    "aniso", "aniso_rot",
+    "sheen_r", "sheen_g", "sheen_b", "sheen_rgh",
+    "irid", "irid_ior", "irid_nm",
+    "sss", "sss_r", "sss_g", "sss_b",
+];
 pub const LIGHT_FIELDS: [&str; 4] = ["color.r", "color.g", "color.b", "intensity"];
 /// Skybox fields 1..39 (field 0 is the enabled flag).
 pub const SKY_FIELDS: [&str; 40] = [
@@ -354,6 +362,18 @@ pub fn read_field_value(world: &World, id: FieldId) -> Option<FieldValue> {
                 7 => m.clearcoat_roughness,
                 8 => m.ior,
                 9..=11 => m.emissive[(i - 9) as usize],
+                12 => m.clearcoat_ior,
+                13 => m.specular_weight,
+                14..=16 => m.specular_tint[(i - 14) as usize],
+                17 => m.anisotropy,
+                18 => m.anisotropy_rotation,
+                19..=21 => m.sheen_color[(i - 19) as usize],
+                22 => m.sheen_roughness,
+                23 => m.iridescence,
+                24 => m.iridescence_ior,
+                25 => m.iridescence_thickness_nm,
+                26 => m.subsurface,
+                27..=29 => m.subsurface_color[(i - 27) as usize],
                 _ => return None,
             }))
         }
@@ -434,7 +454,7 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
     if world.canvases.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Canvas, 3); }
     if world.rects.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::RectTransform, 4); }
     if world.parenting.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Parenting, 2); }
-    if world.materials.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::PbrMaterial, 12); }
+    if world.materials.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::PbrMaterial, 30); }
     if world.lights.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::DirectionalLight, 4); }
     if world.skyboxes.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Skybox, 40); }
     if world.cameras.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Camera, 4); }
@@ -549,6 +569,18 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 7 => m.clearcoat_roughness = v.clamp(0.04, 1.0),
                 8 => m.ior = v.clamp(1.0, 2.5),
                 9..=11 => m.emissive[(i - 9) as usize] = v.max(0.0),
+                12 => m.clearcoat_ior = v.clamp(1.0, 2.5),
+                13 => m.specular_weight = v.clamp(0.0, 2.0),
+                14..=16 => m.specular_tint[(i - 14) as usize] = v.clamp(0.0, 1.0),
+                17 => m.anisotropy = v.clamp(-1.0, 1.0),
+                18 => m.anisotropy_rotation = v.clamp(0.0, 360.0),
+                19..=21 => m.sheen_color[(i - 19) as usize] = v.clamp(0.0, 1.0),
+                22 => m.sheen_roughness = v.clamp(0.04, 1.0),
+                23 => m.iridescence = v.clamp(0.0, 1.0),
+                24 => m.iridescence_ior = v.clamp(1.0, 2.5),
+                25 => m.iridescence_thickness_nm = v.clamp(100.0, 1200.0),
+                26 => m.subsurface = v.clamp(0.0, 1.0),
+                27..=29 => m.subsurface_color[(i - 27) as usize] = v.clamp(0.0, 1.0),
                 _ => return false,
             }
             world.materials.insert(e, m);

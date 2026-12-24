@@ -1,5 +1,6 @@
 pub mod mesh;
 mod renderer;
+pub mod render_graph;
 pub mod ecs;
 pub mod triple_buffer;
 pub mod engine;
