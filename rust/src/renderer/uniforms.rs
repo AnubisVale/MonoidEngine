@@ -94,16 +94,19 @@ pub fn compute_effective_gi_scale(player_scale: f32, gi: &GlobalIllumination) ->
     base.clamp(1e-3, 1e3)
 }
 
-/// Snap the 3D VXGI/VXR voxel volume center to 2-voxel world increments around the camera eye,
-/// preventing voxel shimmering/swimming as the player moves while keeping the volume centered on the player.
+/// Bias the 3D VXGI/VXR voxel volume slightly forward along camera look direction (+0.22 * eff_extent)
+/// and snap its center to 2-voxel world increments. This maximizes visible forward GI reach (~0.72 * extent
+/// ahead of the camera, ~0.28 * extent behind) while keeping every voxel pinned to world coordinates
+/// (zero voxel shimmering/swimming as the player moves or turns).
 #[inline]
-pub fn compute_snapped_voxel_center(eye: Vec3, eff_extent: f32) -> Vec3 {
+pub fn compute_snapped_voxel_center(eye: Vec3, fwd: Vec3, eff_extent: f32) -> Vec3 {
     let voxel_size = (eff_extent / VOXEL_DIM as f32).max(1e-5);
     let snap = voxel_size * 2.0;
+    let target = eye + fwd.normalize_or_zero() * (eff_extent * 0.22);
     Vec3::new(
-        (eye.x / snap).round() * snap,
-        (eye.y / snap).round() * snap,
-        (eye.z / snap).round() * snap,
+        (target.x / snap).round() * snap,
+        (target.y / snap).round() * snap,
+        (target.z / snap).round() * snap,
     )
 }
 
@@ -181,7 +184,7 @@ pub fn build_uniforms(
             g.voxel_bounce_strength.clamp(0.0, 8.0),
         ],
         gi_params1: [
-            (g.voxel_world_extent.clamp(2.0, 64.0) * gi_scale).clamp(2e-3, 64_000.0),
+            (g.voxel_world_extent.clamp(2.0, 128.0) * gi_scale).clamp(2e-3, 128_000.0),
             g.gtao_intensity.max(0.0),
             (g.gtao_radius.clamp(0.05, 4.0) * gi_scale).clamp(5e-5, 4000.0),
             g.bent_normal_strength.clamp(0.0, 1.0),
@@ -193,8 +196,8 @@ pub fn build_uniforms(
             g.ssr_border_fade.clamp(0.01, 0.45),
         ],
         gi_params3: {
-            let eff_extent = (g.voxel_world_extent.clamp(2.0, 64.0) * gi_scale).clamp(2e-3, 64_000.0);
-            let vc = compute_snapped_voxel_center(eye, eff_extent);
+            let eff_extent = (g.voxel_world_extent.clamp(2.0, 128.0) * gi_scale).clamp(2e-3, 128_000.0);
+            let vc = compute_snapped_voxel_center(eye, fwd, eff_extent);
             [g.specular_occlusion_strength.max(0.0), vc.x, vc.y, vc.z]
         },
         gi_params4: [

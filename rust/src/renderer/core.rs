@@ -968,7 +968,10 @@ impl Renderer {
                 let radius = 0.5 * (sx * sx + sy * sy).sqrt();
                 if radius < 0.02 { continue; }
                 let center = m.w_axis.truncate();
-                // Emissive + subtle ambient albedo contribution for the UI quad
+                // Emissive + subtle ambient albedo contribution for the UI quad.
+                // Positive bounds.w marks truly emissive UI quads as single-bounce area emitters;
+                // negative bounds.w voxelizes opaque UI panels without casting expensive shadow rays.
+                let is_emissive_quad = ui.emissive[0].max(ui.emissive[1]).max(ui.emissive[2]) > 0.05;
                 let rad = [
                     ui.emissive[0] + ui.color[0] * 0.25,
                     ui.emissive[1] + ui.color[1] * 0.25,
@@ -978,7 +981,7 @@ impl Renderer {
                 core.scratch_quads.push(VoxelQuad {
                     inv_model: m.inverse().to_cols_array_2d(),
                     radiance: rad,
-                    bounds: [center.x, center.y, center.z, radius],
+                    bounds: [center.x, center.y, center.z, if is_emissive_quad { radius } else { -radius }],
                 });
             }
 

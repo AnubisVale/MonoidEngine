@@ -295,18 +295,18 @@ impl Default for Skybox {
             nadir: [0.06, 0.055, 0.05],
             horizon_band: [0.35, 0.25, 0.15],
             top_softbox: [1.0, 0.98, 0.95],
-            top_intensity: 5.0,
+            top_intensity: 2.2,
             key_softbox: [1.0, 0.86, 0.68],
-            key_intensity: 9.0,
+            key_intensity: 3.5,
             key_sharpness: 0.30,
             rim_softbox: [0.55, 0.72, 1.0],
-            rim_intensity: 7.0,
+            rim_intensity: 2.8,
             strip: [1.0, 1.0, 1.0],
-            strip_intensity: 6.0,
+            strip_intensity: 2.0,
             floor_bounce: [0.9, 0.7, 0.5],
-            floor_bounce_intensity: 0.8,
+            floor_bounce_intensity: 0.6,
             intensity: 1.0,
-            ibl_intensity: 1.0,
+            ibl_intensity: 0.75,
             floor_darkening: 1.0,
         }
     }
@@ -550,19 +550,19 @@ pub struct GlobalIllumination {
 }
 impl Default for GlobalIllumination {
     fn default() -> Self {
-        // Default base extent 12.0 m over 64^3 -> voxel_size = 0.1875 m; gtao_radius = 0.34 m (~1.8 * voxel_size).
+        // Default base extent 28.0 m over 64^3 (frustum-biased +0.22*extent forward -> ~20.2 m ahead, ~7.8 m behind).
         // All meter quantities are scaled dynamically by effective gi_scale when scale_aware is enabled.
         GlobalIllumination {
             enabled: true,
             voxel_diffuse_intensity: 2.5,
             voxel_specular_intensity: 2.5,
             voxel_bounce_strength: 2.0,
-            voxel_world_extent: 12.0,
+            voxel_world_extent: 28.0,
             gtao_intensity: 1.0,
             gtao_radius: 0.34,
             bent_normal_strength: 0.75,
             ssr_intensity: 1.0,
-            ssr_max_roughness: 0.65,
+            ssr_max_roughness: 0.45,
             ssr_thickness: 0.15,
             ssr_border_fade: 0.10,
             specular_occlusion_strength: 1.0,
@@ -586,7 +586,7 @@ crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect
     "vox_diff": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_diffuse_intensity)), set(|s, d, v| { s.data[d].voxel_diffuse_intensity = v.as_f32().clamp(0.0, 8.0); }),
     "vox_spec": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_specular_intensity)), set(|s, d, v| { s.data[d].voxel_specular_intensity = v.as_f32().clamp(0.0, 8.0); }),
     "vox_bounce": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_bounce_strength)), set(|s, d, v| { s.data[d].voxel_bounce_strength = v.as_f32().clamp(0.0, 8.0); }),
-    "vox_extent": FieldKind::Float { min: 2.0, max: 64.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_world_extent)), set(|s, d, v| { s.data[d].voxel_world_extent = v.as_f32().clamp(2.0, 64.0); }),
+    "vox_extent": FieldKind::Float { min: 2.0, max: 128.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_world_extent)), set(|s, d, v| { s.data[d].voxel_world_extent = v.as_f32().clamp(2.0, 128.0); }),
     "gtao_int": FieldKind::Float { min: 0.0, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].gtao_intensity)), set(|s, d, v| { s.data[d].gtao_intensity = v.as_f32().clamp(0.0, 2.0); }),
     "gtao_rad": FieldKind::Float { min: 0.05, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].gtao_radius)), set(|s, d, v| { s.data[d].gtao_radius = v.as_f32().clamp(0.05, 4.0); }),
     "bent_nrm": FieldKind::Float { min: 0.0, max: 1.0 } => get(|s, d| FieldValue::Float(s.data[d].bent_normal_strength)), set(|s, d, v| { s.data[d].bent_normal_strength = v.as_f32().clamp(0.0, 1.0); }),

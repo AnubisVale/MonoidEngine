@@ -121,8 +121,8 @@ fn vxgi_resolve_uses_consistent_radiance_units_and_no_double_ao() {
     assert!(r.contains("var occ = 0.0;"));
     assert!(r.contains("let a_occ = max(a_corr, a_raw * 0.92);"));
     assert!(r.contains("return vec4<f32>(acc, occ);"));
-    assert!(r.contains("spec_hit = trace_voxel_cone(spec_origin, R, spec_tan_half, 32,"));
-    assert!(r.contains("diff_tan_half, 16,"));
+    assert!(r.contains("spec_hit = trace_voxel_cone(spec_origin, R, spec_tan_half, 18,"));
+    assert!(r.contains("diff_tan_half, 10,"));
     // Composite applies albedo exactly once to the diffuse GI (albedo/PI * PI * L_avg).
     let c = include_str!("../shaders/gi_composite.wgsl");
     assert!(c.contains("gi_diff * albedo * kD"));

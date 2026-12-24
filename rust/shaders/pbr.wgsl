@@ -471,11 +471,15 @@ fn fs_main(i: VsOut, @builtin(front_facing) ff: bool) -> MrtOut {
 
     let direct = eval_direct_bsdf(N, i.tangent.xyz, V, mat);
 
+    let direct_lum = dot(direct, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let emit_lum = dot(mat.emissive.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let shadowable = clamp(direct_lum / max(direct_lum + emit_lum, 1e-5), 0.0, 1.0);
+
     var o: MrtOut;
     o.direct_hdr = vec4<f32>(direct + mat.emissive.rgb, 1.0);
     o.g_normal_rough = vec4<f32>(N, rough);
     o.g_albedo_metal = vec4<f32>(albedo, metallic);
-    o.g_coat_ior = vec4<f32>(cc, cc_rough, clamp((ior - 1.0) / 1.5, 0.0, 1.0), 1.0);
+    o.g_coat_ior = vec4<f32>(cc, cc_rough, clamp((ior - 1.0) / 1.5, 0.0, 1.0), 0.55 + 0.45 * shadowable);
     return o;
 }
 
@@ -641,6 +645,6 @@ fn fs_ui(i: UiOut, @builtin(front_facing) ff: bool) -> MrtOut {
     o.direct_hdr = vec4<f32>(direct + emissive, alpha);
     o.g_normal_rough = vec4<f32>(N, rough);
     o.g_albedo_metal = vec4<f32>(albedo, metallic);
-    o.g_coat_ior = vec4<f32>(0.0, 0.1, (UI_IOR - 1.0) / 1.5, 1.0);
+    o.g_coat_ior = vec4<f32>(0.0, 0.1, (UI_IOR - 1.0) / 1.5, 0.55);
     return o;
 }

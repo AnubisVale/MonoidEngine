@@ -90,7 +90,7 @@ fn voxel_center_snaps_to_two_voxel_grid_and_contains_cornell_box_at_default_scal
     }
 
     // Small camera movement within half a snap step does not move the voxel grid (zero shimmer)
-    let vc_a = compute_snapped_voxel_center(vc + Vec3::new(0.01, -0.02, 0.03), extent);
+    let vc_a = compute_snapped_voxel_center(vc + Vec3::new(0.01, -0.02, 0.03), Vec3::ZERO, extent);
     assert!((vc_a - vc).length() < 1e-5, "small movement must not shift snapped voxel center");
 
     // Cornell Box (x in [-5.9, -1.9], y in [-1.54, +2.06], z in [+1.9, +5.9]) is strictly inside at spawn
@@ -144,16 +144,15 @@ fn ssgi_ssr_vxgi_vxr_physical_invariants_and_uniform_alignment() {
 
     // SSGI physical fixes: exact HALF_PI normalization, soft front-face guard (no double-cosine n_emit_dot),
     // separate contact AO vs wider SSGI radius, and energy-conserving handoff to VXGI without mb_ao crushing SSGI.
-    assert!(r.contains("let ssgi_rad = max(gtao_rad * 6.0, 2.4 * gi_scale);"));
+    assert!(r.contains("let ssgi_rad = max(gtao_rad * 12.0, 5.0 * gi_scale);"));
     assert!(r.contains("let w_sector = HALF_PI * sector_w * n_recv_dot * proj_n_len * front_emit * gi_falloff;"));
     assert!(!r.contains("let n_emit_dot"), "no double-cosine solid-angle foreshortening in SSGI");
     assert!(r.contains("var diff_irrad = ssgi_rad_avg * gtgi_int + far_diff * (1.0 - ssgi_mix);"));
 
-    // SSR scale-aware bias/thickness/max_ray_dist + contact-hardening glossy blur
+    // SSR scale-aware bias/thickness/max_ray_dist + mobile-optimized single-tap hit with VXR handoff
     assert!(r.contains("let pixel_world = max(2.0 * view_z * u.cam_params.y / max(u.screen_params.y, 1.0), 1e-6);"));
-    assert!(r.contains("let normal_bias = max(pixel_world * 1.5, view_z * 0.002);"));
+    assert!(r.contains("let normal_bias = max(pixel_world * 2.0, view_z * 0.004) * (1.0 + (1.0 - NoV));"));
     assert!(r.contains("var max_ray_dist = max(12.0 * gi_scale, view_z * 2.5);"));
-    assert!(r.contains("let blur_px = clamp(cone_rad_world * proj_scale / max(hit_lin_z, 1e-5), 0.0, 6.0);"));
 
     // VXGI & VXR scale-aware extent floor & single-bounce preserved
     assert!(v.contains("let extent = max(u.gi_params1.x, 1e-3);"));

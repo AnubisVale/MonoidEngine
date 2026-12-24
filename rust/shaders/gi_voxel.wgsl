@@ -109,17 +109,18 @@ fn mesh_world_center(m: VoxelMesh) -> vec3<f32> {
 // frame to frame, radiance feedback is NOT used). Returns transmittance in [0, 1].
 fn voxel_transmittance(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, voxel_size: f32, extent: f32, center: vec3<f32>) -> f32 {
     var occ = 0.0;
-    var t = voxel_size * 0.5;
+    var t = voxel_size * 0.6;
     let inv_extent = 1.0 / extent;
-    for (var s = 0; s < 32; s = s + 1) {
-        if (t >= max_t || occ >= 0.97) { break; }
+    for (var s = 0; s < 12; s = s + 1) {
+        if (t >= max_t || occ >= 0.96) { break; }
         let pos = origin + dir * t;
         let uvw = (pos - center) * inv_extent + vec3<f32>(0.5);
         if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { break; }
-        let a = clamp(textureSampleLevel(t_prev_voxel, s_linear, uvw, 0.0).a, 0.0, 1.0);
+        let mip = select(0.0, 0.5, s >= 4);
+        let a = clamp(textureSampleLevel(t_prev_voxel, s_linear, uvw, mip).a, 0.0, 1.0);
         // Thin voxelized shells (< 1 voxel) still block: opacity-conservative weight.
-        occ = occ + (1.0 - occ) * min(1.0, a * 1.35);
-        t = t + voxel_size * 0.6;
+        occ = occ + (1.0 - occ) * min(1.0, a * 1.40);
+        t = t + voxel_size * (0.95 + f32(s) * 0.14);
     }
     return clamp(1.0 - occ, 0.0, 1.0);
 }
@@ -185,8 +186,11 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
             let Lk = normalize(u.lights_dir[k].xyz);
             let NoL = max(dot(n_world, Lk), 0.0);
             if (NoL > 0.0) {
-                let so = wp + n_world * (voxel_size * 1.5) + Lk * (voxel_size * 0.5);
-                let vis = voxel_transmittance(so, Lk, extent, voxel_size, extent, center);
+                var vis = 1.0;
+                if (u.lights_dir[k].w >= 0.5) {
+                    let so = wp + n_world * (voxel_size * 1.5) + Lk * (voxel_size * 0.5);
+                    vis = voxel_transmittance(so, Lk, extent, voxel_size, extent, center);
+                }
                 direct = direct + (bounce_albedo / PI) * u.lights_col[k].rgb * u.lights_dir[k].w * NoL * vis;
             }
         }
@@ -224,9 +228,10 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let vis = voxel_transmittance(recv, dir, max(dist - voxel_size * 1.2, 0.0), voxel_size, extent, center);
                 e_sum = e_sum + Le * (area * cos_e * cos_r / d2c) * vis;
             }
-            // Emissive UI quads as small area emitters as well.
+            // Only genuinely emissive UI quads (bounds.w > 0) act as single-bounce area emitters.
             for (var qi2 = 0u; qi2 < counts.quad_count; qi2 = qi2 + 1u) {
                 let q = quads[qi2];
+                if (q.bounds.w <= 0.0) { continue; }
                 let Le = q.radiance.rgb;
                 if (max(Le.r, max(Le.g, Le.b)) <= 0.001) { continue; }
                 let to_e = q.bounds.xyz - recv;
@@ -250,7 +255,7 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var qi = 0u; qi < counts.quad_count; qi = qi + 1u) {
         let q = quads[qi];
         let to_c = wp - q.bounds.xyz;
-        let r = q.bounds.w + voxel_size;
+        let r = abs(q.bounds.w) + voxel_size;
         if (dot(to_c, to_c) > r * r) { continue; }
         let lp = (q.inv_model * vec4<f32>(wp, 1.0)).xyz;
         let d_xy = max(abs(lp.x) - 0.5, abs(lp.y) - 0.5);

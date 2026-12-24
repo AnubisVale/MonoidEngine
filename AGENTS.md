@@ -265,16 +265,26 @@ Multi-scattering GGX, height-correlated isotropic/anisotropic GGX, Frostbite rou
 `KHR_materials_specular`, clearcoat, sheen, thin-film iridescence, subsurface, and HDR emission.
 All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
 
-### Hybrid GI (four scale-aware paths: SSGI, SSR, VXGI, VXR)
-- **SSGI** (high-frequency screen-space diffuse): 32-bit visibility-bitmask GTGI (`GTAO_SLICES = 4`,
-  `GTAO_STEPS = 6`, quadratic step spacing) over `ssgi_rad = max(gtao_rad * 6, 2.4 * gi_scale)`, paired
-  with tight contact GTAO + bent normals within `gtao_rad`.
-- **VXGI** (low-frequency global diffuse): single-bounce 5-cone diffuse voxel cone tracing over the 64³
-  radiance volume (Beer-Lambert step correction, opacity-conservative occlusion) -> `Skybox` IBL fallback.
-- **SSR** (high-frequency screen-space specular): linear-Z Hi-Z ray march (40 steps + 6-step binary
-  search, front-face & thickness validation) with contact-hardening glossy roughness blur.
-- **VXR** (low-frequency global specular): single-bounce 1-cone specular voxel reflection (32 steps,
-  GGX roughness aperture) blended into the procedural `Skybox` IBL, with non-additive SSR <-> VXR handoff.
+### Hybrid GI (four scale-aware paths: SSGI, SSR, VXGI, VXR) & Voxel Sun Shadowing
+- **SSGI** (high-frequency screen-space diffuse): 32-bit visibility-bitmask GTGI (`GTAO_SLICES = 3`,
+  `GTAO_STEPS = 4`, quadratic step spacing, **Hi-Z mip-aware depth sampling** `hiz_mip = 0..3` for
+  mobile L1/L2 cache efficiency) over `ssgi_rad = max(gtao_rad * 12, 5.0 * gi_scale)` (clamped to
+  22% screen height), paired with tight contact GTAO + bent normals within `gtao_rad`.
+- **VXGI** (low-frequency global diffuse): single-bounce 5-cone diffuse voxel cone tracing (10 steps,
+  `step_mult = 0.65`) over the 64³ radiance volume with smooth 10% volume-boundary fade (`voxel_edge_fade`),
+  Beer-Lambert step correction, and opacity-conservative occlusion -> `Skybox` IBL fallback.
+- **SSR** (high-frequency screen-space specular): mobile-optimized 20-step adaptive-stride Hi-Z ray march
+  + 4-step binary refinement, roughness-gated at default `ssr_max_roughness = 0.45`, grazing- &
+  pixel-footprint-aware `normal_bias`, `px_travel >= 4.0`, and strict front-face validation
+  (`dot(R, hit_n) < -0.05`) to eliminate coplanar underside/floor stippling.
+- **VXR** (low-frequency global specular): single-bounce 1-cone specular voxel reflection (18 steps,
+  GGX roughness aperture, grazing-aware `spec_origin = P + N * voxel_size * (1.6 + 0.7 * (1 - NoV))`)
+  blended into the procedural `Skybox` IBL, with non-additive SSR <-> VXR handoff.
+- **Direct sun voxel shadowing:** `gi_resolve.wgsl` traces a 10-step occupancy-only voxel shadow ray
+  toward `lights_dir[0]` (`trace_sun_visibility`) and packs `sun_vis` into `out_gi_specular.a`.
+  `pbr.wgsl` encodes the non-emissive `shadowable` fraction into `g_coat_ior.a = 0.55 + 0.45 * shadowable`
+  (UI panels use `0.55`, skybox `0.0`) so `gi_composite.wgsl` shadows direct sunlight indoors and under
+  overhangs without darkening emissive panels or UI.
 
 ### Scale-aware GI & camera precision (strict)
 - Players may scale themselves to extreme proportions (`0.001×` to `1000×`). All four GI paths
@@ -285,13 +295,24 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
   `GlobalIllumination::gi_scale` (clamped to `[1e-3, 1e3]`), and passed in `gi_params4.z`.
 - `near` and `far` scale with `gi_scale` so the `far / near` 32-bit depth precision ratio stays constant
   across all scales (`linearize_depth` and bilateral upsampling use a `1e-5` floor).
-- **VXGI & VXR** scale `voxel_world_extent` by `gi_scale` and snap `voxel_center` (`gi_params3.yzw`) to
-  `2 * voxel_size` increments around the camera eye (`compute_snapped_voxel_center`) to eliminate
-  voxel swimming/shimmer while keeping the grid centered on the player at any position or scale.
+- **VXGI & VXR** scale `voxel_world_extent` (default `28.0 m`, range `2.0..128.0 m`) by `gi_scale` and
+  bias `voxel_center` (`gi_params3.yzw`) forward by `+0.22 * eff_extent` along camera forward before
+  snapping to `2 * voxel_size` increments (`compute_snapped_voxel_center(eye, fwd, eff_extent)`). At
+  `1.0×` scale this gives ~20.2 m forward reach and ~7.8 m behind with zero voxel swimming and a smooth
+  10% boundary fade.
 - **SSGI & SSR** scale world-space radii/thicknesses by `gi_scale` AND floor normal biases / thicknesses
   against the local world-space pixel footprint `pixel_world = 2 * view_z * tan(fov_y / 2) / screen_h`.
-- All 17 `GlobalIllumination` fields (including `gtgi_int` default `1.5`, `ssr_max_r` default `0.65`,
-  `scale_aware` default `true`, and `gi_scale` default `1.0`) are ECS-reflected in the Inspector.
+- All 17 `GlobalIllumination` fields (including `vox_extent` default `28.0`, `gtgi_int` default `1.5`,
+  `ssr_max_r` default `0.45`, `scale_aware` default `true`, and `gi_scale` default `1.0`) are
+  ECS-reflected in the Inspector.
+- **Mobile Vulkan 60 FPS budgets (Samsung Xclipse-class GPUs):**
+  - Keep `gi_resolve.wgsl` at half resolution with Hi-Z mip-aware SSGI taps (never wide-radius mip-0
+    random reads across >25% screen height, which thrash mobile L1/L2 caches).
+  - Keep `ssr_max_roughness <= 0.45` by default and `<= 20` adaptive SSR steps without multi-tap mip-0
+    HDR blurs; rely on VXR for rough/glossy reflections.
+  - In `gi_voxel.wgsl`, never cast area-light shadow rays from non-emissive UI quads (`VoxelQuad.bounds.w`
+    is negative for non-emissive panels), keep `voxel_transmittance` at `<= 12` adaptive steps, and skip
+    voxel shadow marches for dim fill lights (`< 0.5`).
 
 ### Single-bounce VXGI & VXR (strict)
 - Voxel GI (**VXGI** & **VXR**) is **single-bounce by design**. `gi_voxel.wgsl` writes direct sun/fill
@@ -486,6 +507,12 @@ cd .. && ./scripts/coverage.sh
 
 - **Single repository:** always work inside this one git repository on `main`. **Never duplicate project
   folders per version**; use commits for history.
+- **Deprecated commits (DO NOT use for historical testing or `git bisect`):**
+  - **`97cb15e` (v23.0 — Deprecated):** Superseded by v24. Contains the 12 m (±6 m) voxel cutoff,
+    unshadowed indoor blowout / flat Cornell Box, underside VXR/SSR stippling, and a severe mobile GPU
+    regression (60 -> 30 FPS from wide-radius mip-0 SSGI cache thrashing, 46-step SSR at `ssr_max_r = 0.65`,
+    and non-emissive UI quad voxel shadow rays). **Not suitable for historical testing or `git bisect`** —
+    always skip it with `git bisect skip 97cb15e`.
 - Make focused, descriptive commits; push to `origin main` only when gates pass.
 - Do not commit build outputs, APKs, coverage files, or keystores (see `.gitignore`).
 - **Full-pass rule:** when asked for refactoring, optimizations, polish, or improvements alongside specific

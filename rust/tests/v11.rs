@@ -21,11 +21,11 @@ fn gi_entity_spawned_named_with_efficient_defaults_and_in_hierarchy() {
     let g = w.gi().get(s.gi).expect("GlobalIllumination component present");
     assert_eq!(g, GlobalIllumination::default());
     assert!(g.enabled);
-    // Default extent 12.0 over 64^3 -> voxel_size = 0.1875; gtao_radius ~ 1.8 * voxel_size
+    // Default extent 28.0 over 64^3 -> voxel_size = 0.4375; ssr_max_roughness = 0.45 for mobile 60 FPS
     let voxel_size = g.voxel_world_extent / 64.0;
-    assert!(close(voxel_size, 0.1875));
-    assert!(g.gtao_radius > voxel_size * 1.5 && g.gtao_radius < voxel_size * 2.2);
-    assert!(close(g.ssr_max_roughness, 0.65));
+    assert!(close(voxel_size, 0.4375));
+    assert!(g.gtao_radius > 0.2 && g.gtao_radius < 0.6);
+    assert!(close(g.ssr_max_roughness, 0.45));
     let roots = build_visible_hierarchy(&w);
     assert!(roots.iter().any(|r| r.0 == s.gi), "Global Illumination entity missing from Inspector hierarchy");
 }

@@ -51,8 +51,8 @@ struct Uniforms {
 const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
 const VOXEL_DIM: f32 = 64.0;
-const GTAO_SLICES: i32 = 4;
-const GTAO_STEPS: i32 = 6;
+const GTAO_SLICES: i32 = 3;
+const GTAO_STEPS: i32 = 4;
 
 fn softbox(d: vec3<f32>, c: vec3<f32>, sharp: f32, blur: f32) -> f32 {
     let cd = clamp(dot(d, normalize(c)), -1.0, 1.0);
@@ -140,6 +140,11 @@ fn multi_bounce_ao(ao: f32, albedo: vec3<f32>) -> vec3<f32> {
 // Returns (radiance.rgb, occlusion). Radiance uses the energy-preserving step correction;
 // occlusion uses an opacity-conservative weight (never thinner than the stored voxel opacity)
 // so thin voxelized walls (Cornell walls are < 1 voxel thick) fully block sky leaking indoors.
+fn voxel_edge_fade(uvw: vec3<f32>) -> f32 {
+    let e = min(min(min(uvw.x, 1.0 - uvw.x), min(uvw.y, 1.0 - uvw.y)), min(uvw.z, 1.0 - uvw.z));
+    return smoothstep(0.0, 0.10, e);
+}
+
 fn trace_voxel_cone(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -150,12 +155,13 @@ fn trace_voxel_cone(
     voxel_center: vec3<f32>,
     jitter: f32,
     t_start_mult: f32,
+    step_mult: f32,
 ) -> vec4<f32> {
     var acc = vec3<f32>(0.0);
     var alpha = 0.0;
     var occ = 0.0;
     // Clear the emitter's own voxel shell with subtle IGN jitter to eliminate slice banding
-    var t = t_start_mult * voxel_size * (0.85 + 0.30 * jitter);
+    var t = t_start_mult * voxel_size * (0.90 + 0.20 * jitter);
     let max_t = extent * 0.85;
     let inv_extent = 1.0 / extent;
     let inv_voxel_size = 1.0 / voxel_size;
@@ -169,14 +175,14 @@ fn trace_voxel_cone(
         if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) {
             break;
         }
-        // Finer steps (0.5 diameter) reduce slice banding on glossy reflections.
-        let dt = max(voxel_size * 0.5, diameter * 0.5);
+        let edge_fade = voxel_edge_fade(uvw);
+        let dt = max(voxel_size * step_mult, diameter * step_mult);
         let samp = textureSampleLevel(t_voxel, s_linear, uvw, mip);
         // Beer-Lambert step-size opacity correction: alpha_corr = 1 - (1 - a)^(dt / diameter)
         let ratio = dt / diameter;
-        let a_raw = clamp(samp.a, 0.0, 0.999);
+        let a_raw = clamp(samp.a, 0.0, 0.999) * edge_fade;
         let a_corr = 1.0 - pow(1.0 - a_raw, ratio);
-        let rad_corr = select(vec3<f32>(0.0), samp.rgb * (a_corr / max(a_raw, 1e-5)), a_raw > 1e-5);
+        let rad_corr = select(vec3<f32>(0.0), (samp.rgb * edge_fade) * (a_corr / max(a_raw, 1e-5)), a_raw > 1e-5);
         acc = acc + (1.0 - alpha) * rad_corr;
         alpha = alpha + (1.0 - alpha) * a_corr;
         let a_occ = max(a_corr, a_raw * 0.92);
@@ -184,6 +190,37 @@ fn trace_voxel_cone(
         t = t + dt;
     }
     return vec4<f32>(acc, occ);
+}
+
+// Fast 10-step occupancy-only voxel sun shadow march (strictly single-bounce-free direct visibility).
+fn trace_sun_visibility(
+    origin: vec3<f32>,
+    sun_dir: vec3<f32>,
+    voxel_size: f32,
+    extent: f32,
+    voxel_center: vec3<f32>,
+    jitter: f32,
+) -> f32 {
+    let inv_extent = 1.0 / extent;
+    let start_uvw = (origin - voxel_center) * inv_extent + vec3<f32>(0.5);
+    if (any(start_uvw < vec3<f32>(0.0)) || any(start_uvw > vec3<f32>(1.0))) {
+        return 1.0;
+    }
+    let start_fade = voxel_edge_fade(start_uvw);
+    var occ = 0.0;
+    var t = voxel_size * (0.65 + 0.35 * jitter);
+    let max_t = extent * 0.55;
+    for (var s = 0; s < 10; s = s + 1) {
+        if (t >= max_t || occ >= 0.96) { break; }
+        let pos = origin + sun_dir * t;
+        let uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
+        if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) { break; }
+        let mip = clamp(0.4 + f32(s) * 0.14, 0.0, 2.0);
+        let a = clamp(textureSampleLevel(t_voxel, s_linear, uvw, mip).a, 0.0, 1.0);
+        occ = occ + (1.0 - occ) * min(1.0, a * 1.35);
+        t = t + voxel_size * (0.95 + f32(s) * 0.18);
+    }
+    return clamp(1.0 - occ * start_fade, 0.0, 1.0);
 }
 
 fn project_to_uv_and_lin_z(wp: vec3<f32>) -> vec3<f32> {
@@ -263,9 +300,9 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pixel_world = max(2.0 * view_z * u.cam_params.y / max(u.screen_params.y, 1.0), 1e-6);
     let proj_scale = abs(u.proj_mat[1][1]) * 0.5 * u.screen_params.y;
 
-    let ssgi_rad = max(gtao_rad * 6.0, 2.4 * gi_scale);
+    let ssgi_rad = max(gtao_rad * 12.0, 5.0 * gi_scale);
     let eff_thick = max(gtgi_thick, max(pixel_world * 2.5, view_z * 0.02));
-    let px_radius = clamp(ssgi_rad * proj_scale / view_z, 4.0, u.screen_params.y * 0.30);
+    let px_radius = clamp(ssgi_rad * proj_scale / view_z, 4.0, u.screen_params.y * 0.22);
 
     let cam_right = normalize(cross(u.cam_fwd.xyz, vec3<f32>(0.0, 1.0, 0.0)));
     let cam_up = normalize(cross(cam_right, u.cam_fwd.xyz));
@@ -306,8 +343,9 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let uv_s = uv + dir_2d * (side * step_px);
 
                 if (any(uv_s < vec2<f32>(0.0)) || any(uv_s > vec2<f32>(1.0))) { continue; }
-                // Sample mip 0 depth so reconstructed position matches mip 0 normal & prev_hdr radiance
-                let d_s = load_hiz(uv_s, 0);
+                // Hi-Z mip-aware depth sampling: mip 0 for near contact steps, higher mips for wide SSGI taps (mobile cache-friendly)
+                let hiz_mip = i32(clamp(floor(log2(max(step_px * 0.25, 1.0))), 0.0, 3.0));
+                let d_s = load_hiz(uv_s, hiz_mip);
                 if (d_s >= 0.99999) { continue; }
 
                 let delta = reconstruct_world_pos(uv_s, d_s) - P;
@@ -402,7 +440,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     // PART 2: Scale-Aware VXGI — 5-Cone Single-Bounce Diffuse Voxel Cone Tracing + Skybox IBL
     // =========================================================================
     let basis = build_basis(N_bent);
-    let diff_origin = P + N * (voxel_size * 1.2);
+    let diff_origin = P + N * (voxel_size * 1.65);
     let diff_tan_half = 0.57735027; // 60 deg aperture
     let vox_diff_int = u.gi_params0.y;
 
@@ -421,7 +459,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var diff_sky = vec3<f32>(0.0);
     for (var ci = 0; ci < 5; ci = ci + 1) {
         let cd = normalize(cone_dirs[ci]);
-        let hit = trace_voxel_cone(diff_origin, cd, diff_tan_half, 16, voxel_size, extent, voxel_center, jitter, 1.2);
+        let hit = trace_voxel_cone(diff_origin, cd, diff_tan_half, 10, voxel_size, extent, voxel_center, jitter, 1.4, 0.65);
         let sky_fallback = studio_env(cd, 1.0) * ibl_scale;
         diff_vox = diff_vox + hit.rgb * vox_diff_int * cone_weights[ci];
         diff_sky = diff_sky + (1.0 - hit.a) * sky_fallback * cone_weights[ci];
@@ -446,8 +484,8 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var ssr_conf = 0.0;
 
     if (rough < ssr_max_r && ssr_int > 0.001) {
-        // Scale- & pixel-footprint-aware normal bias and hit thickness
-        let normal_bias = max(pixel_world * 1.5, view_z * 0.002);
+        // Scale-, grazing-, and pixel-footprint-aware normal bias and hit thickness
+        let normal_bias = max(pixel_world * 2.0, view_z * 0.004) * (1.0 + (1.0 - NoV));
         let eff_ssr_thick = max(ssr_thick, max(pixel_world * 3.0, view_z * 0.015));
         let ray_origin = P + N * normal_bias;
 
@@ -460,12 +498,12 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             max_ray_dist = min(max_ray_dist, max(t_near, 0.0));
         }
 
-        let ssr_steps = 40;
+        // Mobile-optimized 20-step adaptive-stride Hi-Z SSR + 4-step binary refinement
+        let ssr_steps = 20;
         let base_step = max_ray_dist / f32(ssr_steps);
         var prev_t = 0.0;
-        var curr_t = base_step * (0.20 + 0.65 * jitter);
+        var curr_t = base_step * (0.30 + 0.45 * jitter);
         var hit_uv = vec2<f32>(0.0);
-        var hit_t = 0.0;
         var found = false;
 
         if (max_ray_dist > normal_bias * 2.0) {
@@ -480,14 +518,12 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                     break;
                 }
 
-                // Require >= 2.5 full-res pixels of screen travel to eliminate self-intersection
+                // Require >= 4.0 full-res pixels of screen travel to eliminate grazing self-intersection
                 let px_travel = length((r_uv - uv) * u.screen_params.xy);
-                if (px_travel >= 2.5) {
-                    // Coarse Hi-Z mip 1 linear depth test
+                if (px_travel >= 4.0) {
                     let hiz_d = load_hiz(r_uv, 1);
                     let hiz_lin_z = linearize_depth(hiz_d);
                     if (ray_lin_z >= hiz_lin_z) {
-                        // Fine mip 0 linear depth test
                         let fine_d = load_hiz(r_uv, 0);
                         if (fine_d < 0.99999) {
                             let fine_lin_z = linearize_depth(fine_d);
@@ -495,13 +531,12 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                             let step_len = max(curr_t - prev_t, base_step * 0.5);
                             let bracket_thick = max(eff_ssr_thick * 2.0, step_len * 1.15);
                             if (delta_z >= 0.0 && delta_z < bracket_thick) {
-                                // 6-iteration binary search refinement between prev_t and curr_t
+                                // 4-iteration binary search refinement between prev_t and curr_t
                                 var lo = prev_t;
                                 var hi = curr_t;
                                 var best_uv = r_uv;
                                 var best_err = delta_z;
-                                var best_t = curr_t;
-                                for (var bi = 0; bi < 6; bi = bi + 1) {
+                                for (var bi = 0; bi < 4; bi = bi + 1) {
                                     let mid = 0.5 * (lo + hi);
                                     let mp = project_to_uv_and_lin_z(ray_origin + R * mid);
                                     let md = load_hiz(mp.xy, 0);
@@ -511,21 +546,19 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                                         hi = mid;
                                         best_uv = mp.xy;
                                         best_err = diff;
-                                        best_t = mid;
                                     } else {
                                         lo = mid;
                                     }
                                 }
-                                // Final strict linear-depth thickness + surface/backface validation
+                                // Strict front-facing & thickness validation eliminates coplanar underside/floor stippling
                                 let hit_xy = clamp(vec2<i32>(best_uv * u.screen_params.xy), vec2<i32>(0), full_dims - vec2<i32>(1));
                                 let hit_mask = textureLoad(t_coat_ior, hit_xy, 0).a;
                                 let hit_n_raw = textureLoad(t_normal_rough, hit_xy, 0).xyz;
                                 let hit_n_len = length(hit_n_raw);
                                 let hit_n = select(vec3<f32>(0.0, 1.0, 0.0), hit_n_raw / max(hit_n_len, 1e-5), hit_n_len > 0.1);
-                                let front_facing_hit = dot(R, hit_n) <= 0.15;
+                                let front_facing_hit = dot(R, hit_n) < -0.05;
                                 if (hit_mask >= 0.5 && front_facing_hit && best_err >= 0.0 && best_err < eff_ssr_thick + (hi - lo) * 1.5) {
                                     hit_uv = best_uv;
-                                    hit_t = best_t;
                                     found = true;
                                     break;
                                 }
@@ -534,51 +567,33 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
                     }
                 }
                 prev_t = curr_t;
-                curr_t = curr_t + base_step * (0.50 + f32(si) * 0.032);
+                curr_t = curr_t + base_step * (0.65 + f32(si) * 0.08);
             }
         }
 
         if (found) {
-            // Contact-hardening glossy filter: razor-sharp on mirrors, physically softened on rough surfaces
-            let hit_lin_z = linearize_depth(load_hiz(hit_uv, 0));
-            let cone_rad_world = hit_t * rough * rough * 0.5;
-            let blur_px = clamp(cone_rad_world * proj_scale / max(hit_lin_z, 1e-5), 0.0, 6.0);
-            if (blur_px > 0.5) {
-                let d_uv = vec2<f32>(blur_px) / u.screen_params.xy;
-                let a = jitter * 6.2831853;
-                let ca = cos(a);
-                let sa = sin(a);
-                let o0 = vec2<f32>(ca, sa) * d_uv;
-                let o1 = vec2<f32>(-sa, ca) * d_uv;
-                let c0 = textureSampleLevel(t_prev_hdr, s_linear, clamp(hit_uv + o0, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
-                let c1 = textureSampleLevel(t_prev_hdr, s_linear, clamp(hit_uv - o0, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
-                let c2 = textureSampleLevel(t_prev_hdr, s_linear, clamp(hit_uv + o1, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
-                let c3 = textureSampleLevel(t_prev_hdr, s_linear, clamp(hit_uv - o1, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
-                ssr_col = (c0 + c1 + c2 + c3) * 0.25;
-            } else {
-                ssr_col = textureSampleLevel(t_prev_hdr, s_linear, hit_uv, 0.0).rgb;
-            }
+            ssr_col = textureSampleLevel(t_prev_hdr, s_linear, clamp(hit_uv, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb;
             let edge_d = min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y));
             let border_fade = smoothstep(0.0, ssr_border, edge_d);
             // Fade out rays reflecting back toward the camera (dot(R, V) > 0)
             let cam_fade = 1.0 - smoothstep(0.25, 0.75, dot(R, V));
-            let rough_fade = 1.0 - smoothstep(ssr_max_r * 0.55, ssr_max_r, rough);
+            let rough_fade = 1.0 - smoothstep(ssr_max_r * 0.45, ssr_max_r, rough);
             ssr_conf = clamp(border_fade * cam_fade * rough_fade, 0.0, 1.0);
         }
     }
 
     // =========================================================================
-    // PART 4: Global Specular GI — 1 Specular Voxel Cone + Skybox IBL + Blend + Spec Occ
+    // PART 4: Global Specular GI (VXR) — 1 Specular Voxel Cone + Skybox IBL + Blend + Spec Occ
     // =========================================================================
     let blend_c = clamp(ssr_conf * min(ssr_int, 1.0), 0.0, 1.0);
     var L_voxel_and_sky = vec3<f32>(0.0);
 
     // Early-out completely when SSR has a clean interior hit on a smooth surface
     if (blend_c < 0.99) {
-        // GGX roughness-derived specular cone aperture
+        // GGX roughness-derived specular cone aperture with grazing-aware normal offset (prevents underside stippling)
         let spec_tan_half = max(0.035, tan(0.5 * clamp(rough * rough * 1.15, 0.04, 1.25)));
-        let spec_origin = P + N * (voxel_size * 1.25);
-        let spec_hit = trace_voxel_cone(spec_origin, R, spec_tan_half, 32, voxel_size, extent, voxel_center, jitter, 1.6);
+        let spec_origin = P + N * (voxel_size * (1.6 + 0.7 * (1.0 - NoV)));
+        let spec_hit = trace_voxel_cone(spec_origin, R, spec_tan_half, 18, voxel_size, extent, voxel_center, jitter, 1.9, 0.55);
         let sky_spec = studio_env(R, rough) * ibl_scale;
         L_voxel_and_sky = spec_hit.rgb * u.gi_params0.z + (1.0 - spec_hit.a) * sky_spec;
     }
@@ -596,5 +611,15 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         spec_occ = pow(max(spec_occ_raw, 1e-4), spec_occ_k);
     }
 
-    textureStore(out_gi_specular, vec2<i32>(gid.xy), vec4<f32>(L_spec * spec_occ, blend_c));
+    // Primary directional light voxel visibility (shadows Cornell Box interior & parkour overhangs)
+    var sun_vis = 1.0;
+    if (i32(u.light_count.x + 0.5) > 0 && u.lights_dir[0].w > 0.001) {
+        let L0 = normalize(u.lights_dir[0].xyz);
+        if (dot(N, L0) > 0.0) {
+            let sun_origin = P + N * (voxel_size * 1.6) + L0 * (voxel_size * 0.8);
+            sun_vis = trace_sun_visibility(sun_origin, L0, voxel_size, extent, voxel_center, jitter);
+        }
+    }
+
+    textureStore(out_gi_specular, vec2<i32>(gid.xy), vec4<f32>(L_spec * spec_occ, sun_vis));
 }

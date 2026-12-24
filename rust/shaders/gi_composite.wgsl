@@ -152,6 +152,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
     var gi_diff = vec3<f32>(0.0);
     var ao = 1.0;
     var gi_spec = vec3<f32>(0.0);
+    var sun_vis = 1.0;
     var V = vec3<f32>(0.0, 0.0, 1.0);
 
     if (u.gi_params0.x >= 0.5) {
@@ -167,7 +168,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         let f = clamp(hf - vec2<f32>(h0), vec2<f32>(0.0), vec2<f32>(1.0));
 
         var diff_acc = vec4<f32>(0.0);
-        var spec_acc = vec3<f32>(0.0);
+        var spec_acc = vec4<f32>(0.0);
         var w_sum = 0.0;
         var max_norm_match = 0.0;
         let inv_lin_z = 1.0 / max(lin_z, 1e-5);
@@ -194,7 +195,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
                 }
                 let w = bil_x * bil_y * w_depth * w_norm;
                 diff_acc = diff_acc + textureLoad(t_gi_diffuse, hc, 0) * w;
-                spec_acc = spec_acc + textureLoad(t_gi_specular, hc, 0).rgb * w;
+                spec_acc = spec_acc + textureLoad(t_gi_specular, hc, 0) * w;
                 w_sum = w_sum + w;
             }
         }
@@ -203,7 +204,8 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
             let inv_w = 1.0 / w_sum;
             gi_diff = diff_acc.rgb * inv_w;
             ao = clamp(diff_acc.a * inv_w, 0.0, 1.0);
-            gi_spec = spec_acc * inv_w;
+            gi_spec = spec_acc.rgb * inv_w;
+            sun_vis = clamp(spec_acc.a * inv_w, 0.0, 1.0);
             // Only evaluate analytical IBL fallback on narrow normal-mismatched bevels (~5% of pixels)
             if (max_norm_match < 0.94) {
                 let bevel_trust = smoothstep(0.76, 0.94, max_norm_match);
@@ -254,7 +256,10 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         indirect = indirect * (1.0 - cc * Fc_env) + coat_rad * Fc_env * cc;
     }
 
-    return vec4<f32>(direct + indirect, 1.0);
+    // Apply voxel sun visibility only to the non-emissive direct-lit fraction (emissive panels stay full brightness)
+    let shadowable = clamp((coat_ior.a - 0.55) / 0.45, 0.0, 1.0);
+    let direct_vis = mix(1.0, mix(0.15, 1.0, sun_vis), shadowable);
+    return vec4<f32>(direct * direct_vis + indirect, 1.0);
 }
 
 // Pass B: ACES Filmic Tone-Map + optional sRGB encode to swapchain
