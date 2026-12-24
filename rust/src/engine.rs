@@ -165,8 +165,8 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     // The cube is a 3D button: starts as beveled cube (toggled = 0, morph = 0).
     world.insert_button(cube, Button::default());
     world.insert_renderable(cube, 0);
-    world.materials.insert(cube, PbrMaterial::default());
-    world.box_colliders.insert(cube, BoxCollider::default());
+    world.insert_material(cube, PbrMaterial::default());
+    world.insert_box_collider(cube, BoxCollider::default());
     world.main_cube = cube;
     // Second cube: child of the main cube, offset in the parent's local space, spinning on its own axis.
     let child = world.spawn();
@@ -176,8 +176,8 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     // Its own Button: tapping it morphs only this cube. Hit sphere scaled to the small cube.
     world.insert_button(child, Button { hit_radius: 1.0, ..Default::default() });
     world.insert_renderable(child, 0);
-    world.materials.insert(child, PbrMaterial::default());
-    world.box_colliders.insert(child, BoxCollider::default());
+    world.insert_material(child, PbrMaterial::default());
+    world.insert_box_collider(child, BoxCollider::default());
     world.set_parent(child, cube).expect("child cube parents to main cube");
     // 10x10 physical PBR floor slab below the cubes and floating UI panels (receives & bounces GI).
     let floor = world.spawn();
@@ -188,8 +188,8 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         scale: Vec3A::new(10.0, 0.12, 10.0),
     });
     world.insert_renderable(floor, 0);
-    world.box_colliders.insert(floor, BoxCollider::default());
-    world.materials.insert(floor, PbrMaterial {
+    world.insert_box_collider(floor, BoxCollider::default());
+    world.insert_material(floor, PbrMaterial {
         base_color: [0.38, 0.40, 0.44].map(srgb_to_linear),
         hue: 220.0,
         metallic: 0.08,
@@ -210,8 +210,8 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         });
         world.insert_button(e, Button { hit_radius: 0.9, ..Default::default() });
         world.insert_renderable(e, 0);
-        world.box_colliders.insert(e, BoxCollider::default());
-        world.materials.insert(e, mat);
+        world.insert_box_collider(e, BoxCollider::default());
+        world.insert_material(e, mat);
         e
     };
     // 8 diverse BSDF test objects arranged cleanly on the 10x10 Floor, completely clear of the Inspector Canvas.
@@ -259,33 +259,33 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     world.insert_transform(player, Transform { pos: PLAYER_START.into(), ..Default::default() });
     world.insert_user_input(player);
     world.insert_controller(player, CharacterController::default());
-    world.locomotions.insert(player, LocomotionController::default());
-    world.capsule_colliders.insert(player, CapsuleCollider {
+    world.insert_locomotion(player, LocomotionController::default());
+    world.insert_capsule_collider(player, CapsuleCollider {
         center: [0.0, -0.55, 0.0],
         radius: 0.30,
         half_height: 0.45,
         ..Default::default()
     });
-    world.cameras.insert(player, Camera::default());
+    world.insert_camera(player, Camera::default());
     world.player = player;
     // Skybox: the procedural studio environment (background + PBR image-based lighting).
     let skybox = world.spawn();
     world.insert_name(skybox, "Skybox");
     world.insert_transform(skybox, Transform::default());
-    world.skyboxes.insert(skybox, Skybox::default());
+    world.insert_skybox(skybox, Skybox::default());
     world.skybox = skybox;
     // Global Illumination: 4-part hybrid diffuse + specular GI settings.
     let gi = world.spawn();
     world.insert_name(gi, "Global Illumination");
     world.insert_transform(gi, Transform::default());
-    world.gi.insert(gi, GlobalIllumination::default());
+    world.insert_gi(gi, GlobalIllumination::default());
     world.gi_entity = gi;
     // Directional lights. Direction TO the light = the entity's local +Z axis (rotate it in the Inspector).
     let spawn_light = |world: &mut World, name: &str, dir: Vec3, color: [f32; 3], intensity: f32| {
         let e = world.spawn();
         world.insert_name(e, name);
         world.insert_transform(e, Transform { rot: crate::scene::rotation_facing(dir), ..Default::default() });
-        world.lights.insert(e, DirectionalLight { color, intensity });
+        world.insert_light(e, DirectionalLight { color, intensity });
         e
     };
     let key_light = spawn_light(world, "Key Light", crate::scene::az_el_to_dir(crate::ui::KEY_LIGHT_AZIMUTH_DEG, crate::ui::KEY_LIGHT_ELEVATION_DEG), crate::ui::kelvin_to_rgb(crate::ui::KEY_LIGHT_KELVIN), 3.0);
@@ -403,18 +403,18 @@ fn publish(producer: &mut Producer<RenderSnapshot>, world: &World, hz: f32, tick
 /// Copy the ECS world (instances + per-entity PbrMaterial, Camera, Skybox, DirectionalLights, UI) into a snapshot.
 pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u64, tid: u64) {
     slot.instances.clear(); // keeps capacity: no allocation on the hot path
-    let ts = &world.transforms;
+    let ts = world.transforms();
     // Only entities with a Renderable component are drawn (never the player camera entity).
-    let rs = &world.renderables;
+    let rs = world.renderables();
     for i in 0..rs.len() {
         let td = rs.transform_dense[i];
         if td == NONE || td as usize >= ts.len() { continue; }
         let td = td as usize;
         let e = Entity { index: rs.dense_entities[i], generation: world.entities.generations[rs.dense_entities[i] as usize] };
-        let material = world.materials.get(e).map(|m| MaterialGpu::from(&m)).unwrap_or_default();
+        let material = world.materials().get(e).map(|m| MaterialGpu::from(&m)).unwrap_or_default();
         slot.instances.push(InstanceData {
             model: ts.world_mat[td].to_cols_array_2d(),
-            morph: world.buttons.morph_for_transform_entity(ts.dense_entities[td]),
+            morph: world.buttons().morph_for_transform_entity(ts.dense_entities[td]),
             pad: [0.0; 3],
             material,
         });
@@ -423,21 +423,21 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
         slot.camera.pos = t.pos.into();
         slot.camera.rot = t.rot;
     }
-    slot.camera.camera = crate::ui::active_camera_entity(world).and_then(|c| world.cameras.get(c)).unwrap_or_default();
+    slot.camera.camera = crate::ui::active_camera_entity(world).and_then(|c| world.cameras().get(c)).unwrap_or_default();
     // Skybox: the "Skybox" entity if alive, else the first Skybox component, else defaults.
-    slot.skybox = world.skyboxes.dense_of(world.skybox).map(|d| world.skyboxes.data[d])
-        .or_else(|| world.skyboxes.data.first().copied()).unwrap_or_default();
-    slot.gi = world.gi.dense_of(world.gi_entity).map(|d| world.gi.data[d])
-        .or_else(|| world.gi.data.first().copied()).unwrap_or_default();
+    slot.skybox = world.skyboxes().dense_of(world.skybox).map(|d| world.skyboxes().data[d])
+        .or_else(|| world.skyboxes().data.first().copied()).unwrap_or_default();
+    slot.gi = world.gi().dense_of(world.gi_entity).map(|d| world.gi().data[d])
+        .or_else(|| world.gi().data.first().copied()).unwrap_or_default();
     // Directional lights in dense order (direction = the light's local +Z axis).
     let mut n = 0usize;
-    for d in 0..world.lights.len() {
+    for d in 0..world.lights().len() {
         if n >= MAX_LIGHTS { break; }
-        let idx = world.lights.dense_entities[d];
+        let idx = world.lights().dense_entities[d];
         let Some(td) = ts.dense_of(Entity { index: idx, generation: 0 }) else { continue };
         let dir = (ts.rot[td] * Vec3::Z).normalize_or_zero();
         if dir.length_squared() < 0.5 { continue; }
-        slot.lights[n] = LightSnapshot { dir_to_light: dir.to_array(), intensity: world.lights.intensity[d], color: world.lights.color[d] };
+        slot.lights[n] = LightSnapshot { dir_to_light: dir.to_array(), intensity: world.lights().intensity[d], color: world.lights().color[d] };
         n += 1;
     }
     slot.light_count = n as u32;
@@ -446,30 +446,30 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
     slot.tick_count = ticks;
     slot.entity_count = world.entities.alive_count;
     slot.engine_tid = tid;
-    slot.locomotion_mode = world.locomotions.get(world.player).map(|l| l.mode).unwrap_or(0);
+    slot.locomotion_mode = world.locomotions().get(world.player).map(|l| l.mode).unwrap_or(0);
 }
 
 fn reset_player(world: &mut World) {
     let p = world.player;
-    if let Some(d) = world.transforms.dense_of(p) {
-        world.transforms.pos[d] = PLAYER_START.into();
-        world.transforms.rot[d] = Quat::IDENTITY;
+    if let Some(d) = world.transforms().dense_of(p) {
+        world.transforms_mut().pos[d]  = PLAYER_START.into();
+        world.transforms_mut().rot[d]  = Quat::IDENTITY;
     }
-    if let Some(d) = world.controllers.dense_of(p) {
-        world.controllers.yaw[d] = 0.0;
-        world.controllers.pitch[d] = 0.0;
-        world.controllers.velocity[d] = glam::Vec3A::ZERO;
+    if let Some(d) = world.controllers().dense_of(p) {
+        world.controllers_mut().yaw[d]  = 0.0;
+        world.controllers_mut().pitch[d]  = 0.0;
+        world.controllers_mut().velocity[d]  = glam::Vec3A::ZERO;
     }
-    if let Some(d) = world.locomotions.dense_of(p) {
-        world.locomotions.velocity[d] = [0.0; 3];
-        world.locomotions.grounded[d] = false;
-        world.locomotions.coyote_timer[d] = 0.0;
-        world.locomotions.jump_buffer_timer[d] = 0.0;
+    if let Some(d) = world.locomotions().dense_of(p) {
+        world.locomotions_mut().velocity[d]  = [0.0; 3];
+        world.locomotions_mut().grounded[d]  = false;
+        world.locomotions_mut().coyote_timer[d]  = 0.0;
+        world.locomotions_mut().jump_buffer_timer[d]  = 0.0;
     }
-    if let Some(d) = world.inputs.dense_of(p) {
-        world.inputs.look_delta[d] = glam::Vec2::ZERO;
-        world.inputs.jump[d] = false;
-        world.inputs.cycle_mode[d] = false;
+    if let Some(d) = world.inputs().dense_of(p) {
+        world.inputs_mut().look_delta[d]  = glam::Vec2::ZERO;
+        world.inputs_mut().jump[d]  = false;
+        world.inputs_mut().cycle_mode[d]  = false;
     }
 }
 

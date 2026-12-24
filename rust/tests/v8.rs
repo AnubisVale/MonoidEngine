@@ -6,12 +6,12 @@ use pbrviz::scheduler::*;
 use pbrviz::ui::*;
 
 fn world_ray_to_canvas_px(w: &World, canvas: Entity, px: Vec2) -> (Vec3, Vec3) {
-    let cd = w.canvases.dense_of(canvas).unwrap();
-    let td = w.transforms.dense_of(canvas).unwrap();
-    let wm = w.transforms.world_mat[td];
-    let ppu = w.canvases.pixels_per_unit[cd];
-    let lx = (px.x - w.canvases.width_px[cd] * 0.5) / ppu;
-    let ly = (px.y - w.canvases.height_px[cd] * 0.5) / ppu;
+    let cd = w.canvases().dense_of(canvas).unwrap();
+    let td = w.transforms().dense_of(canvas).unwrap();
+    let wm = w.transforms().world_mat[td];
+    let ppu = w.canvases().pixels_per_unit[cd];
+    let lx = (px.x - w.canvases().width_px[cd] * 0.5) / ppu;
+    let ly = (px.y - w.canvases().height_px[cd] * 0.5) / ppu;
     let target = wm.transform_point3(Vec3::new(lx, ly, 0.0));
     let normal = wm.transform_vector3(Vec3::Z).normalize();
     let origin = target + normal * 2.5;
@@ -53,17 +53,17 @@ fn rect_transform_parenting_layout_clip_and_world_pos() {
 
     w.tick(0.0, &pool, &sched, &mut ctx);
 
-    let pr = w.rects.local_rect[w.rects.dense_of(panel).unwrap()];
+    let pr = w.rects().local_rect[w.rects().dense_of(panel).unwrap()];
     assert_eq!(pr, [0.0, 0.0, 200.0, 200.0]);
-    let cr = w.rects.local_rect[w.rects.dense_of(child).unwrap()];
+    let cr = w.rects().local_rect[w.rects().dense_of(child).unwrap()];
     assert_eq!(cr, [20.0, 70.0, 180.0, 150.0]);
     // Child inherits panel's clip_rect [0, 0, 200, 200]
-    let cclip = w.rects.clip_rect[w.rects.dense_of(child).unwrap()];
+    let cclip = w.rects().clip_rect[w.rects().dense_of(child).unwrap()];
     assert_eq!(cclip, [0.0, 0.0, 200.0, 200.0]);
 
     // World position of child matches rotated Canvas transform + (delta_px / ppu, 2 * UI_DEPTH_Z_STEP)
-    let c_world = w.transforms.world_mat[w.transforms.dense_of(child).unwrap()].w_axis.truncate();
-    let canvas_m = w.transforms.world_mat[w.transforms.dense_of(canvas).unwrap()];
+    let c_world = w.transforms().world_mat[w.transforms().dense_of(child).unwrap()].w_axis.truncate();
+    let canvas_m = w.transforms().world_mat[w.transforms().dense_of(canvas).unwrap()];
     let expect_local = Vec3::new((100.0 - 200.0) / 200.0, (110.0 - 100.0) / 200.0, 2.0 * UI_DEPTH_Z_STEP);
     let expect_world = canvas_m.transform_point3(expect_local);
     assert!((c_world - expect_world).length() < 1e-5, "{c_world:?} vs {expect_world:?}");
@@ -109,17 +109,17 @@ fn generic_ui_slider_and_button_work_on_any_canvas() {
     w.insert_ui_slider(track, UISlider { value: 1.0, min: 0.0, max: 1.0, target_param: MaterialParam::Metallic, fill_entity: fill, knob_entity: knob, value_text_entity: txt });
     w.tick(0.0, &pool, &sched, &mut ctx);
 
-    let rect = w.rects.local_rect[w.rects.dense_of(track).unwrap()];
+    let rect = w.rects().local_rect[w.rects().dense_of(track).unwrap()];
     let mid_y = (rect[1] + rect[3]) * 0.5;
     let ray_down = world_ray_to_canvas_px(&w, c, Vec2::new(rect[0] + (rect[2] - rect[0]) * 0.25, mid_y));
     ui_pointer_system(&[PointerEvent::Down(ray_down)], &mut w);
     w.tick(0.0, &pool, &sched, &mut ctx);
-    assert!((w.materials.get(s.main_cube).unwrap().metallic - 0.25).abs() < 1e-3);
+    assert!((w.materials().get(s.main_cube).unwrap().metallic - 0.25).abs() < 1e-3);
 
     let ray_drag = world_ray_to_canvas_px(&w, c, Vec2::new(rect[0] + (rect[2] - rect[0]) * 0.80, mid_y));
     ui_pointer_system(&[PointerEvent::Drag(ray_drag), PointerEvent::Up], &mut w);
     w.tick(0.0, &pool, &sched, &mut ctx);
-    assert!((w.materials.get(s.main_cube).unwrap().metallic - 0.80).abs() < 1e-3);
+    assert!((w.materials().get(s.main_cube).unwrap().metallic - 0.80).abs() < 1e-3);
     assert!(w.ui_pointer.active_slider.is_none());
 }
 
@@ -178,8 +178,8 @@ fn collect_ui_instances_produces_pbr_quads_glyphs_and_hit_targets() {
     assert!(!targets.is_empty(), "inspector interactive targets present");
 
     // Hit test an actual interactive Inspector UIButton via UiHitTarget
-    let btn_e = Entity { index: w.ui_buttons.dense_entities[0], generation: 1 };
-    let r = w.rects.local_rect[w.rects.dense_of(btn_e).unwrap()];
+    let btn_e = Entity { index: w.ui_buttons().dense_entities[0], generation: 1 };
+    let r = w.rects().local_rect[w.rects().dense_of(btn_e).unwrap()];
     let ray = world_ray_to_canvas_px(&w, s.inspector_canvas, Vec2::new((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5));
     assert!(hit_test_targets(ray, &targets), "ray at inspector button should hit");
 

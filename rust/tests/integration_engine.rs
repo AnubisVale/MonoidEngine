@@ -12,7 +12,7 @@ use pbrviz::engine::{fill_snapshot, spawn_scene, EngineHandle, RenderSnapshot};
 use pbrviz::error::{EcsError, EngineError, PhysicsError, RendererError};
 use pbrviz::inspector::{
     focus_breadcrumb_chain, inspect_entity, read_field_value, rebuild_inspector_ui,
-    try_apply_field_edit, ComponentKind, FieldId, FieldValue,
+    try_apply_field_edit, FieldId, FieldValue,
 };
 use pbrviz::locomotion::LocomotionMode;
 use pbrviz::logging::{
@@ -41,26 +41,26 @@ fn end_to_end_simulation_physics_locomotion_inspector_and_snapshot() {
     for _ in 0..30 {
         world.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
     }
-    let loco = world.locomotions.get(world.player).expect("player locomotion");
+    let loco = world.locomotions().get(world.player).expect("player locomotion");
     assert!(loco.grounded, "player should be grounded on Floor");
 
     // Jump and walk forward
-    let id = world.inputs.dense_of(world.player).unwrap();
-    world.inputs.move_axes[id] = Vec2::new(0.0, 1.0);
-    world.inputs.jump[id] = true;
+    let id = world.inputs().dense_of(world.player).unwrap();
+    world.inputs_mut().move_axes[id]  = Vec2::new(0.0, 1.0);
+    world.inputs_mut().jump[id]  = true;
     world.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
-    world.inputs.jump[id] = false;
-    assert!(world.locomotions.get(world.player).unwrap().velocity[1] > 3.0);
+    world.inputs_mut().jump[id]  = false;
+    assert!(world.locomotions().get(world.player).unwrap().velocity[1] > 3.0);
 
     // Switch LocomotionController mode via Inspector typed edit (Walk -> Flight -> Noclip -> ZeroG)
     for mode in [1i32, 2, 3, 0] {
         let fid = FieldId {
             entity: scene.player,
-            component: ComponentKind::LocomotionController,
+            component: pbrviz::ecs::BuiltinIds::DEFAULT.locomotion_controller,
             field_idx: 0,
         };
         try_apply_field_edit(&mut world, fid, FieldValue::Int(mode)).expect("edit mode");
-        assert_eq!(world.locomotions.get(scene.player).unwrap().mode, mode as u8);
+        assert_eq!(world.locomotions().get(scene.player).unwrap().mode, mode as u8);
         assert!(!LocomotionMode::from_u8(mode as u8).name().is_empty());
     }
 
@@ -180,4 +180,105 @@ fn end_to_end_engine_handle_mesh_render_graph_and_error_logging() {
     assert!(dump.exists());
     let _ = fs::remove_dir_all(&dir);
     let _ = Entity::NULL;
+}
+
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CustomBeacon {
+    range: f32,
+    active: bool,
+    pings: i32,
+}
+
+pbrviz::define_soa_store!(
+    CustomBeaconStore,
+    CustomBeacon,
+    {
+        range: f32,
+        active: bool,
+        pings: i32,
+    },
+    reflect("CustomBeacon") {
+        "range": pbrviz::ecs::FieldKind::Float { min: 0.5, max: 500.0 } =>
+            get(|s, d| pbrviz::ecs::FieldValue::Float(s.range[d])),
+            set(|s, d, v| { s.range[d] = v.as_f32().clamp(0.5, 500.0); }),
+        "active": pbrviz::ecs::FieldKind::Bool =>
+            get(|s, d| pbrviz::ecs::FieldValue::Int(i32::from(s.active[d]))),
+            set(|s, d, v| { s.active[d] = v.as_i32() != 0; }),
+        "pings": readonly(pbrviz::ecs::FieldKind::Int { min: 0, max: i32::MAX }) =>
+            get(|s, d| pbrviz::ecs::FieldValue::Int(s.pings[d])),
+    }
+);
+
+#[test]
+fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
+    use pbrviz::ecs::{ComponentMask, Transform, World};
+    use pbrviz::inspector::{
+        apply_field_edit, field_edit_queue, inspect_entity, inspector_tick_system, read_field_value,
+        spawn_inspector_canvas, FieldEdit, FieldId, FieldValue,
+    };
+    use pbrviz::scheduler::{BatchPool, Scheduler, SystemAccess, SystemId, TickContext};
+
+    let mut w = World::default();
+    let beacon_id = w.register_store(CustomBeaconStore::new());
+    let e = w.spawn();
+    w.insert_name(e, "PluginBeacon");
+    w.insert_transform(e, Transform::default());
+    assert!(w.insert_component::<CustomBeaconStore>(e, |s| {
+        s.insert(e, CustomBeacon { range: 25.0, active: true, pings: 0 });
+    }));
+
+    // Generic Inspector canvas & reflection discover the plugin component automatically
+    let _canvas = spawn_inspector_canvas(&mut w, e);
+    w.inspector.dirty = true;
+    inspector_tick_system(&mut w);
+    let inspected = inspect_entity(&w, e);
+    let comp = inspected.iter().find(|c| c.component == beacon_id).expect("CustomBeacon present");
+    assert_eq!(comp.name, "CustomBeacon");
+    assert_eq!(w.store::<CustomBeaconStore>().get(e).unwrap().range, 25.0);
+    assert_eq!(comp.fields.len(), 3);
+
+    // Edit generically through FieldEdit queue + apply_field_edit
+    let (tx, rx) = field_edit_queue();
+    assert!(tx.push(FieldEdit {
+        id: FieldId { entity: e, component: beacon_id, field_idx: 0 },
+        value: FieldValue::Float(120.0),
+    }));
+    let mut drained = Vec::new();
+    rx.drain(&mut drained);
+    for edit in drained {
+        assert!(apply_field_edit(&mut w, edit.id, edit.value));
+    }
+    assert_eq!(
+        read_field_value(&w, FieldId { entity: e, component: beacon_id, field_idx: 0 }),
+        Some(FieldValue::Float(120.0))
+    );
+
+    // Schedule a plugin system with ComponentMask::from_id(beacon_id)
+    let sched = Scheduler::build(vec![
+        (
+            SystemId::Custom(7),
+            "beacon_ping",
+            SystemAccess::new(ComponentMask::TRANSFORM, ComponentMask::from_id(beacon_id)),
+        ),
+    ])
+    .expect("valid plugin DAG");
+    let pool = BatchPool::new();
+    let mut ctx = TickContext::new(pool.num_workers());
+    sched.run_tick_with(&mut w, &pool, &mut ctx, &mut |id, world, _, _| {
+        if id == 7 {
+            let store = world.store_by_id_as_mut::<CustomBeaconStore>(beacon_id);
+            for p in &mut store.pings {
+                *p += 1;
+            }
+        }
+    });
+    assert_eq!(
+        read_field_value(&w, FieldId { entity: e, component: beacon_id, field_idx: 2 }),
+        Some(FieldValue::Int(1))
+    );
+
+    // Targeted bitset despawn cleans up the plugin component
+    assert!(w.despawn(e));
+    assert!(w.store::<CustomBeaconStore>().is_empty());
 }

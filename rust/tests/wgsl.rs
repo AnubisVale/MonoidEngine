@@ -7,9 +7,9 @@ fn check(name: &str, src: &str) {
 
 #[test]
 fn wgsl_validates() {
-    check("pbr.wgsl", include_str!("../src/pbr.wgsl"));
-    check("gi_hiz.wgsl", include_str!("../src/gi_hiz.wgsl"));
-    check("gi_voxel.wgsl", include_str!("../src/gi_voxel.wgsl"));
-    check("gi_resolve.wgsl", include_str!("../src/gi_resolve.wgsl"));
-    check("gi_composite.wgsl", include_str!("../src/gi_composite.wgsl"));
+    check("pbr.wgsl", include_str!("../shaders/pbr.wgsl"));
+    check("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl"));
+    check("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl"));
+    check("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl"));
+    check("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl"));
 }

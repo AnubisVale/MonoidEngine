@@ -3,6 +3,7 @@
 //! and Camera. Sparse-set SoA, same pattern as the other stores.
 
 use glam::{Quat, Vec3};
+use crate::ecs::{FieldKind, FieldMeta, FieldValue};
 
 #[inline]
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -93,6 +94,110 @@ impl PbrMaterial {
     }
 }
 
+pub const MAT_FIELDS: [&str; 30] = [
+    "base_r", "base_g", "base_b", "base_hue", "metallic", "roughness",
+    "clearcoat", "cc_rough", "ior", "emit_r", "emit_g", "emit_b",
+    "cc_ior", "spec_wt", "spec_r", "spec_g", "spec_b",
+    "aniso", "aniso_rot",
+    "sheen_r", "sheen_g", "sheen_b", "sheen_rgh",
+    "irid", "irid_ior", "irid_nm",
+    "sss", "sss_r", "sss_g", "sss_b",
+];
+
+const MAT_SCHEMA: &[FieldMeta] = &[
+    FieldMeta::float("base_r", 0.0, 1.0),
+    FieldMeta::float("base_g", 0.0, 1.0),
+    FieldMeta::float("base_b", 0.0, 1.0),
+    FieldMeta::float("base_hue", 0.0, 360.0),
+    FieldMeta::float("metallic", 0.0, 1.0),
+    FieldMeta::float("roughness", 0.04, 1.0),
+    FieldMeta::float("clearcoat", 0.0, 1.0),
+    FieldMeta::float("cc_rough", 0.04, 1.0),
+    FieldMeta::float("ior", 1.0, 2.5),
+    FieldMeta::float("emit_r", 0.0, 100.0),
+    FieldMeta::float("emit_g", 0.0, 100.0),
+    FieldMeta::float("emit_b", 0.0, 100.0),
+    FieldMeta::float("cc_ior", 1.0, 2.5),
+    FieldMeta::float("spec_wt", 0.0, 2.0),
+    FieldMeta::float("spec_r", 0.0, 1.0),
+    FieldMeta::float("spec_g", 0.0, 1.0),
+    FieldMeta::float("spec_b", 0.0, 1.0),
+    FieldMeta::float("aniso", -1.0, 1.0),
+    FieldMeta::float("aniso_rot", 0.0, 360.0),
+    FieldMeta::float("sheen_r", 0.0, 1.0),
+    FieldMeta::float("sheen_g", 0.0, 1.0),
+    FieldMeta::float("sheen_b", 0.0, 1.0),
+    FieldMeta::float("sheen_rgh", 0.04, 1.0),
+    FieldMeta::float("irid", 0.0, 1.0),
+    FieldMeta::float("irid_ior", 1.0, 2.5),
+    FieldMeta::float("irid_nm", 100.0, 1200.0),
+    FieldMeta::float("sss", 0.0, 1.0),
+    FieldMeta::float("sss_r", 0.0, 1.0),
+    FieldMeta::float("sss_g", 0.0, 1.0),
+    FieldMeta::float("sss_b", 0.0, 1.0),
+];
+
+fn mat_read(s: &PbrMaterialStore, d: usize, i: u8) -> Option<FieldValue> {
+    Some(FieldValue::Float(match i {
+        0..=2 => s.base_color[d][i as usize],
+        3 => s.hue[d],
+        4 => s.metallic[d],
+        5 => s.roughness[d],
+        6 => s.clearcoat[d],
+        7 => s.clearcoat_roughness[d],
+        8 => s.ior[d],
+        9..=11 => s.emissive[d][(i - 9) as usize],
+        12 => s.clearcoat_ior[d],
+        13 => s.specular_weight[d],
+        14..=16 => s.specular_tint[d][(i - 14) as usize],
+        17 => s.anisotropy[d],
+        18 => s.anisotropy_rotation[d],
+        19..=21 => s.sheen_color[d][(i - 19) as usize],
+        22 => s.sheen_roughness[d],
+        23 => s.iridescence[d],
+        24 => s.iridescence_ior[d],
+        25 => s.iridescence_thickness_nm[d],
+        26 => s.subsurface[d],
+        27..=29 => s.subsurface_color[d][(i - 27) as usize],
+        _ => return None,
+    }))
+}
+
+fn mat_write(s: &mut PbrMaterialStore, d: usize, i: u8, val: FieldValue) -> bool {
+    let v = val.as_f32();
+    match i {
+        0..=2 => {
+            s.base_color[d][i as usize] = v.clamp(0.0, 1.0);
+            s.hue[d] = linear_rgb_to_hue(s.base_color[d]);
+        }
+        3 => {
+            let h = v.rem_euclid(360.0);
+            s.hue[d] = h;
+            s.base_color[d] = hsv_to_linear_rgb(h, 0.85, 0.90);
+        }
+        4 => s.metallic[d] = v.clamp(0.0, 1.0),
+        5 => s.roughness[d] = v.clamp(0.04, 1.0),
+        6 => s.clearcoat[d] = v.clamp(0.0, 1.0),
+        7 => s.clearcoat_roughness[d] = v.clamp(0.04, 1.0),
+        8 => s.ior[d] = v.clamp(1.0, 2.5),
+        9..=11 => s.emissive[d][(i - 9) as usize] = v.max(0.0),
+        12 => s.clearcoat_ior[d] = v.clamp(1.0, 2.5),
+        13 => s.specular_weight[d] = v.clamp(0.0, 2.0),
+        14..=16 => s.specular_tint[d][(i - 14) as usize] = v.clamp(0.0, 1.0),
+        17 => s.anisotropy[d] = v.clamp(-1.0, 1.0),
+        18 => s.anisotropy_rotation[d] = v.clamp(0.0, 360.0),
+        19..=21 => s.sheen_color[d][(i - 19) as usize] = v.clamp(0.0, 1.0),
+        22 => s.sheen_roughness[d] = v.clamp(0.04, 1.0),
+        23 => s.iridescence[d] = v.clamp(0.0, 1.0),
+        24 => s.iridescence_ior[d] = v.clamp(1.0, 2.5),
+        25 => s.iridescence_thickness_nm[d] = v.clamp(100.0, 1200.0),
+        26 => s.subsurface[d] = v.clamp(0.0, 1.0),
+        27..=29 => s.subsurface_color[d][(i - 27) as usize] = v.clamp(0.0, 1.0),
+        _ => return false,
+    }
+    true
+}
+
 crate::define_soa_store!(PbrMaterialStore, PbrMaterial, {
     base_color: [f32; 3],
     hue: f32,
@@ -114,7 +219,7 @@ crate::define_soa_store!(PbrMaterialStore, PbrMaterial, {
     subsurface: f32,
     subsurface_color: [f32; 3],
     emissive: [f32; 3],
-});
+}, reflect_table("PbrMaterial", MAT_SCHEMA, mat_read, mat_write));
 
 /// Directional light. The direction TO the light is the entity Transform's local +Z axis in world
 /// space (rotation only), so rotating the light entity in the Inspector rotates the light.
@@ -144,9 +249,16 @@ pub fn az_el_to_dir(az_deg: f32, el_deg: f32) -> Vec3 {
     Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos())
 }
 
+pub const LIGHT_FIELDS: [&str; 4] = ["color.r", "color.g", "color.b", "intensity"];
+
 crate::define_soa_store!(DirectionalLightStore, DirectionalLight, {
     color: [f32; 3],
     intensity: f32,
+}, reflect("DirectionalLight") {
+    "color.r": FieldKind::Float { min: 0.0, max: 100.0 } => get(|s, d| FieldValue::Float(s.color[d][0])), set(|s, d, v| { s.color[d][0] = v.as_f32().max(0.0); }),
+    "color.g": FieldKind::Float { min: 0.0, max: 100.0 } => get(|s, d| FieldValue::Float(s.color[d][1])), set(|s, d, v| { s.color[d][1] = v.as_f32().max(0.0); }),
+    "color.b": FieldKind::Float { min: 0.0, max: 100.0 } => get(|s, d| FieldValue::Float(s.color[d][2])), set(|s, d, v| { s.color[d][2] = v.as_f32().max(0.0); }),
+    "intensity": FieldKind::Float { min: 0.0, max: 100.0 } => get(|s, d| FieldValue::Float(s.intensity[d])), set(|s, d, v| { s.intensity[d] = v.as_f32().max(0.0); }),
 });
 
 /// Procedural studio environment used both as the background skybox and as the PBR image-based light.
@@ -200,7 +312,75 @@ impl Default for Skybox {
     }
 }
 
-crate::define_packed_store!(SkyboxStore, Skybox);
+pub const SKY_FIELDS: [&str; 40] = [
+    "enabled", "zenith.r", "zenith.g", "zenith.b", "horiz.r", "horiz.g", "horiz.b", "ground.r", "ground.g", "ground.b",
+    "nadir.r", "nadir.g", "nadir.b", "band.r", "band.g", "band.b", "top.r", "top.g", "top.b", "top_int",
+    "key.r", "key.g", "key.b", "key_int", "key_sharp", "rim.r", "rim.g", "rim.b", "rim_int",
+    "strip.r", "strip.g", "strip.b", "strip_int", "floor.r", "floor.g", "floor.b", "floor_int",
+    "sky_int", "ibl_int", "floor_dark",
+];
+
+const SKY_SCHEMA: &[FieldMeta] = &[
+    FieldMeta::boolean("enabled"),
+    FieldMeta::float("zenith.r", 0.0, 100.0), FieldMeta::float("zenith.g", 0.0, 100.0), FieldMeta::float("zenith.b", 0.0, 100.0),
+    FieldMeta::float("horiz.r", 0.0, 100.0), FieldMeta::float("horiz.g", 0.0, 100.0), FieldMeta::float("horiz.b", 0.0, 100.0),
+    FieldMeta::float("ground.r", 0.0, 100.0), FieldMeta::float("ground.g", 0.0, 100.0), FieldMeta::float("ground.b", 0.0, 100.0),
+    FieldMeta::float("nadir.r", 0.0, 100.0), FieldMeta::float("nadir.g", 0.0, 100.0), FieldMeta::float("nadir.b", 0.0, 100.0),
+    FieldMeta::float("band.r", 0.0, 100.0), FieldMeta::float("band.g", 0.0, 100.0), FieldMeta::float("band.b", 0.0, 100.0),
+    FieldMeta::float("top.r", 0.0, 100.0), FieldMeta::float("top.g", 0.0, 100.0), FieldMeta::float("top.b", 0.0, 100.0),
+    FieldMeta::float("top_int", 0.0, 100.0),
+    FieldMeta::float("key.r", 0.0, 100.0), FieldMeta::float("key.g", 0.0, 100.0), FieldMeta::float("key.b", 0.0, 100.0),
+    FieldMeta::float("key_int", 0.0, 100.0), FieldMeta::float("key_sharp", 0.01, 3.0),
+    FieldMeta::float("rim.r", 0.0, 100.0), FieldMeta::float("rim.g", 0.0, 100.0), FieldMeta::float("rim.b", 0.0, 100.0),
+    FieldMeta::float("rim_int", 0.0, 100.0),
+    FieldMeta::float("strip.r", 0.0, 100.0), FieldMeta::float("strip.g", 0.0, 100.0), FieldMeta::float("strip.b", 0.0, 100.0),
+    FieldMeta::float("strip_int", 0.0, 100.0),
+    FieldMeta::float("floor.r", 0.0, 100.0), FieldMeta::float("floor.g", 0.0, 100.0), FieldMeta::float("floor.b", 0.0, 100.0),
+    FieldMeta::float("floor_int", 0.0, 100.0),
+    FieldMeta::float("sky_int", 0.0, 100.0), FieldMeta::float("ibl_int", 0.0, 100.0), FieldMeta::float("floor_dark", 0.0, 1.0),
+];
+
+fn sky_read(s: &SkyboxStore, d: usize, i: u8) -> Option<FieldValue> {
+    let k = &s.data[d];
+    if i == 0 {
+        return Some(FieldValue::Int(i32::from(k.enabled)));
+    }
+    let c3 = |c: [f32; 3], base: u8| c[(i - base) as usize];
+    Some(FieldValue::Float(match i {
+        1..=3 => c3(k.zenith, 1), 4..=6 => c3(k.horizon, 4), 7..=9 => c3(k.ground, 7), 10..=12 => c3(k.nadir, 10),
+        13..=15 => c3(k.horizon_band, 13), 16..=18 => c3(k.top_softbox, 16), 19 => k.top_intensity,
+        20..=22 => c3(k.key_softbox, 20), 23 => k.key_intensity, 24 => k.key_sharpness,
+        25..=27 => c3(k.rim_softbox, 25), 28 => k.rim_intensity, 29..=31 => c3(k.strip, 29), 32 => k.strip_intensity,
+        33..=35 => c3(k.floor_bounce, 33), 36 => k.floor_bounce_intensity, 37 => k.intensity, 38 => k.ibl_intensity,
+        39 => k.floor_darkening,
+        _ => return None,
+    }))
+}
+
+fn sky_write(s: &mut SkyboxStore, d: usize, i: u8, val: FieldValue) -> bool {
+    let k = &mut s.data[d];
+    if i == 0 {
+        k.enabled = val.as_i32() != 0;
+        return true;
+    }
+    let v = val.as_f32();
+    let col = v.max(0.0);
+    let nn = v.max(0.0);
+    match i {
+        1..=3 => k.zenith[(i - 1) as usize] = col, 4..=6 => k.horizon[(i - 4) as usize] = col,
+        7..=9 => k.ground[(i - 7) as usize] = col, 10..=12 => k.nadir[(i - 10) as usize] = col,
+        13..=15 => k.horizon_band[(i - 13) as usize] = col, 16..=18 => k.top_softbox[(i - 16) as usize] = col,
+        19 => k.top_intensity = nn, 20..=22 => k.key_softbox[(i - 20) as usize] = col, 23 => k.key_intensity = nn,
+        24 => k.key_sharpness = v.clamp(0.01, 3.0), 25..=27 => k.rim_softbox[(i - 25) as usize] = col, 28 => k.rim_intensity = nn,
+        29..=31 => k.strip[(i - 29) as usize] = col, 32 => k.strip_intensity = nn,
+        33..=35 => k.floor_bounce[(i - 33) as usize] = col, 36 => k.floor_bounce_intensity = nn,
+        37 => k.intensity = nn, 38 => k.ibl_intensity = nn, 39 => k.floor_darkening = v.clamp(0.0, 1.0),
+        _ => return false,
+    }
+    true
+}
+
+crate::define_packed_store!(SkyboxStore, Skybox, reflect_table("Skybox", SKY_SCHEMA, sky_read, sky_write));
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -218,6 +398,11 @@ crate::define_soa_store!(CameraStore, Camera, {
     near: f32,
     far: f32,
     exposure: f32,
+}, reflect("Camera") {
+    "fov_deg": FieldKind::Float { min: 20.0, max: 120.0 } => get(|s, d| FieldValue::Float(s.fov_y_deg[d])), set(|s, d, v| { s.fov_y_deg[d] = v.as_f32().clamp(20.0, 120.0); }),
+    "near": FieldKind::Float { min: 0.001, max: 100.0 } => get(|s, d| FieldValue::Float(s.near[d])), set(|s, d, v| { s.near[d] = v.as_f32().max(1e-3).min(s.far[d] * 0.5); }),
+    "far": FieldKind::Float { min: 0.01, max: 10000.0 } => get(|s, d| FieldValue::Float(s.far[d])), set(|s, d, v| { s.far[d] = v.as_f32().max(s.near[d] * 2.0); }),
+    "exposure": FieldKind::Float { min: 0.0, max: 16.0 } => get(|s, d| FieldValue::Float(s.exposure[d])), set(|s, d, v| { s.exposure[d] = v.as_f32().clamp(0.0, 16.0); }),
 });
 
 // ------------------------------------------------------------------ Snapshot data (engine -> renderer)
@@ -334,7 +519,30 @@ impl Default for GlobalIllumination {
     }
 }
 
-crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination);
+pub const GI_FIELDS: [&str; 15] = [
+    "enabled", "vox_diff", "vox_spec", "vox_bounce", "vox_extent",
+    "gtao_int", "gtao_rad", "bent_nrm",
+    "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
+    "gtgi_int", "gtgi_thick",
+];
+
+crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect("GlobalIllumination") {
+    "enabled": FieldKind::Bool => get(|s, d| FieldValue::Int(i32::from(s.data[d].enabled))), set(|s, d, v| { s.data[d].enabled = v.as_i32() != 0; }),
+    "vox_diff": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_diffuse_intensity)), set(|s, d, v| { s.data[d].voxel_diffuse_intensity = v.as_f32().clamp(0.0, 8.0); }),
+    "vox_spec": FieldKind::Float { min: 0.0, max: 8.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_specular_intensity)), set(|s, d, v| { s.data[d].voxel_specular_intensity = v.as_f32().clamp(0.0, 8.0); }),
+    "vox_bounce": FieldKind::Float { min: 0.0, max: 0.85 } => get(|s, d| FieldValue::Float(s.data[d].voxel_bounce_strength)), set(|s, d, v| { s.data[d].voxel_bounce_strength = v.as_f32().clamp(0.0, 0.85); }),
+    "vox_extent": FieldKind::Float { min: 2.0, max: 64.0 } => get(|s, d| FieldValue::Float(s.data[d].voxel_world_extent)), set(|s, d, v| { s.data[d].voxel_world_extent = v.as_f32().clamp(2.0, 64.0); }),
+    "gtao_int": FieldKind::Float { min: 0.0, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].gtao_intensity)), set(|s, d, v| { s.data[d].gtao_intensity = v.as_f32().clamp(0.0, 2.0); }),
+    "gtao_rad": FieldKind::Float { min: 0.05, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].gtao_radius)), set(|s, d, v| { s.data[d].gtao_radius = v.as_f32().clamp(0.05, 4.0); }),
+    "bent_nrm": FieldKind::Float { min: 0.0, max: 1.0 } => get(|s, d| FieldValue::Float(s.data[d].bent_normal_strength)), set(|s, d, v| { s.data[d].bent_normal_strength = v.as_f32().clamp(0.0, 1.0); }),
+    "ssr_int": FieldKind::Float { min: 0.0, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].ssr_intensity)), set(|s, d, v| { s.data[d].ssr_intensity = v.as_f32().clamp(0.0, 4.0); }),
+    "ssr_max_r": FieldKind::Float { min: 0.05, max: 1.0 } => get(|s, d| FieldValue::Float(s.data[d].ssr_max_roughness)), set(|s, d, v| { s.data[d].ssr_max_roughness = v.as_f32().clamp(0.05, 1.0); }),
+    "ssr_thick": FieldKind::Float { min: 0.01, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].ssr_thickness)), set(|s, d, v| { s.data[d].ssr_thickness = v.as_f32().clamp(0.01, 2.0); }),
+    "ssr_fade": FieldKind::Float { min: 0.01, max: 0.45 } => get(|s, d| FieldValue::Float(s.data[d].ssr_border_fade)), set(|s, d, v| { s.data[d].ssr_border_fade = v.as_f32().clamp(0.01, 0.45); }),
+    "spec_occ": FieldKind::Float { min: 0.0, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].specular_occlusion_strength)), set(|s, d, v| { s.data[d].specular_occlusion_strength = v.as_f32().clamp(0.0, 2.0); }),
+    "gtgi_int": FieldKind::Float { min: 0.0, max: 4.0 } => get(|s, d| FieldValue::Float(s.data[d].gtgi_intensity)), set(|s, d, v| { s.data[d].gtgi_intensity = v.as_f32().clamp(0.0, 4.0); }),
+    "gtgi_thick": FieldKind::Float { min: 0.02, max: 2.0 } => get(|s, d| FieldValue::Float(s.data[d].gtgi_thickness)), set(|s, d, v| { s.data[d].gtgi_thickness = v.as_f32().clamp(0.02, 2.0); }),
+});
 
 #[cfg(test)]
 mod tests {

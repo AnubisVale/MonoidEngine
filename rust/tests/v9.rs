@@ -6,12 +6,12 @@ use pbrviz::scheduler::*;
 use pbrviz::ui::*;
 
 fn world_ray_to_canvas_px(w: &World, canvas: Entity, px: Vec2) -> (Vec3, Vec3) {
-    let cd = w.canvases.dense_of(canvas).unwrap();
-    let td = w.transforms.dense_of(canvas).unwrap();
-    let wm = w.transforms.world_mat[td];
-    let ppu = w.canvases.pixels_per_unit[cd];
-    let lx = (px.x - w.canvases.width_px[cd] * 0.5) / ppu;
-    let ly = (px.y - w.canvases.height_px[cd] * 0.5) / ppu;
+    let cd = w.canvases().dense_of(canvas).unwrap();
+    let td = w.transforms().dense_of(canvas).unwrap();
+    let wm = w.transforms().world_mat[td];
+    let ppu = w.canvases().pixels_per_unit[cd];
+    let lx = (px.x - w.canvases().width_px[cd] * 0.5) / ppu;
+    let ly = (px.y - w.canvases().height_px[cd] * 0.5) / ppu;
     let target = wm.transform_point3(Vec3::new(lx, ly, 0.0));
     let normal = wm.transform_vector3(Vec3::Z).normalize();
     let origin = target + normal * 2.5;
@@ -25,20 +25,20 @@ fn name_store_insert_get_remove_and_despawn_cleanup() {
     let b = w.spawn();
     w.insert_name(a, "Alpha");
     w.insert_name(b, "Beta");
-    assert_eq!(w.names.get(a), Some("Alpha"));
-    assert_eq!(w.names.get(b), Some("Beta"));
+    assert_eq!(w.names().get(a), Some("Alpha"));
+    assert_eq!(w.names().get(b), Some("Beta"));
     w.insert_name(a, "Alpha2");
-    assert_eq!(w.names.get(a), Some("Alpha2"));
+    assert_eq!(w.names().get(a), Some("Alpha2"));
 
     assert!(w.despawn(a));
-    assert_eq!(w.names.get(a), None);
-    assert_eq!(w.names.get(b), Some("Beta"));
+    assert_eq!(w.names().get(a), None);
+    assert_eq!(w.names().get(b), Some("Beta"));
 
     // Re-spawn into recycled slot: must not inherit old name
     let c = w.spawn();
     assert_eq!(c.index, a.index);
-    assert_eq!(w.names.get(c), None);
-    assert_eq!(w.names.display_name(c), format!("Entity #{}", c.index));
+    assert_eq!(w.names().get(c), None);
+    assert_eq!(w.names().display_name(c), format!("Entity #{}", c.index));
 }
 
 #[test]
@@ -47,51 +47,51 @@ fn static_field_reflection_read_write_all_components() {
     let s = spawn_scene(&mut w);
 
     // Transform: pos, rot (Euler deg), scale
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 0 }, FieldValue::Float(1.25)));
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 4 }, FieldValue::Float(45.0)));
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 6 }, FieldValue::Float(2.0)));
-    let td = w.transforms.dense_of(s.main_cube).unwrap();
-    assert!((w.transforms.pos[td].x - 1.25).abs() < 1e-5);
-    assert!((w.transforms.scale[td].x - 2.0).abs() < 1e-5);
-    if let Some(FieldValue::Float(deg)) = read_field_value(&w, FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 4 }) {
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.transform, field_idx: 0 }, FieldValue::Float(1.25)));
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.transform, field_idx: 4 }, FieldValue::Float(45.0)));
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.transform, field_idx: 6 }, FieldValue::Float(2.0)));
+    let td = w.transforms().dense_of(s.main_cube).unwrap();
+    assert!((w.transforms().pos[td].x - 1.25).abs() < 1e-5);
+    assert!((w.transforms().scale[td].x - 2.0).abs() < 1e-5);
+    if let Some(FieldValue::Float(deg)) = read_field_value(&w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.transform, field_idx: 4 }) {
         assert!((deg - 45.0).abs() < 0.1, "rot.y deg={deg}");
     } else { panic!("expected float"); }
 
     // Spinner: axis re-normalized + speed
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Spinner, field_idx: 0 }, FieldValue::Float(3.0)));
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Spinner, field_idx: 3 }, FieldValue::Float(4.5)));
-    let sd = w.spinners.dense_of(s.main_cube).unwrap();
-    assert!((w.spinners.axis[sd].length() - 1.0).abs() < 1e-5, "spinner axis normalized");
-    assert!((w.spinners.speed[sd] - 4.5).abs() < 1e-5);
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.spinner, field_idx: 0 }, FieldValue::Float(3.0)));
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.spinner, field_idx: 3 }, FieldValue::Float(4.5)));
+    let sd = w.spinners().dense_of(s.main_cube).unwrap();
+    assert!((w.spinners().axis[sd].length() - 1.0).abs() < 1e-5, "spinner axis normalized");
+    assert!((w.spinners().speed[sd] - 4.5).abs() < 1e-5);
 
     // Button: toggled int + transition_speed
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Button, field_idx: 0 }, FieldValue::Int(1)));
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Button, field_idx: 1 }, FieldValue::Float(5.0)));
-    let bd = w.buttons.dense_of(s.main_cube).unwrap();
-    assert_eq!(w.buttons.toggled[bd], 1);
-    assert!((w.buttons.transition_speed[bd] - 5.0).abs() < 1e-5);
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.button, field_idx: 0 }, FieldValue::Int(1)));
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.button, field_idx: 1 }, FieldValue::Float(5.0)));
+    let bd = w.buttons().dense_of(s.main_cube).unwrap();
+    assert_eq!(w.buttons().toggled[bd], 1);
+    assert!((w.buttons().transition_speed[bd] - 5.0).abs() < 1e-5);
 
     // CharacterController: move_speed + +/-85 deg pitch clamp enforced on edit!
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.player, component: ComponentKind::CharacterController, field_idx: 0 }, FieldValue::Float(9.0)));
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.player, component: ComponentKind::CharacterController, field_idx: 3 }, FieldValue::Float(250.0)));
-    let cd = w.controllers.dense_of(s.player).unwrap();
-    assert!((w.controllers.move_speed[cd] - 9.0).abs() < 1e-5);
-    assert_eq!(w.controllers.pitch[cd], MAX_PITCH, "pitch clamped at +85 deg");
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.player, component: pbrviz::ecs::BuiltinIds::DEFAULT.character_controller, field_idx: 0 }, FieldValue::Float(9.0)));
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.player, component: pbrviz::ecs::BuiltinIds::DEFAULT.character_controller, field_idx: 3 }, FieldValue::Float(250.0)));
+    let cd = w.controllers().dense_of(s.player).unwrap();
+    assert!((w.controllers().move_speed[cd] - 9.0).abs() < 1e-5);
+    assert_eq!(w.controllers().pitch[cd], MAX_PITCH, "pitch clamped at +85 deg");
 
-    assert!(apply_field_edit(&mut w, FieldId { entity: s.player, component: ComponentKind::CharacterController, field_idx: 3 }, FieldValue::Float(-250.0)));
-    assert_eq!(w.controllers.pitch[cd], MIN_PITCH, "pitch clamped at -85 deg");
+    assert!(apply_field_edit(&mut w, FieldId { entity: s.player, component: pbrviz::ecs::BuiltinIds::DEFAULT.character_controller, field_idx: 3 }, FieldValue::Float(-250.0)));
+    assert_eq!(w.controllers().pitch[cd], MIN_PITCH, "pitch clamped at -85 deg");
 
     // Read-only Parenting fields reject edits
-    assert!(!apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: ComponentKind::Parenting, field_idx: 0 }, FieldValue::Int(5)));
+    assert!(!apply_field_edit(&mut w, FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.parenting, field_idx: 0 }, FieldValue::Int(5)));
 
     // Inspect returns Transform, Spinner, Button, Parenting, Renderable on main_cube
     let comps = inspect_entity(&w, s.main_cube);
-    let kinds: Vec<ComponentKind> = comps.iter().map(|c| c.kind).collect();
-    assert!(kinds.contains(&ComponentKind::Transform));
-    assert!(kinds.contains(&ComponentKind::Spinner));
-    assert!(kinds.contains(&ComponentKind::Button));
-    assert!(kinds.contains(&ComponentKind::Parenting));
-    assert!(kinds.contains(&ComponentKind::Renderable));
+    let kinds: Vec<ComponentId> = comps.iter().map(|c| c.component).collect();
+    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.transform));
+    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.spinner));
+    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.button));
+    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.parenting));
+    assert!(kinds.contains(&pbrviz::ecs::BuiltinIds::DEFAULT.renderable));
 }
 
 #[test]
@@ -142,16 +142,16 @@ fn inspector_field_pill_click_emits_keyboard_request_and_queue_applies_edit() {
 
     // Find the clickable UIButton pill for Main Cube's Transform.pos.x (component=0, field_idx=0)
     let mut pill_entity = None;
-    for bd in 0..w.ui_buttons.len() {
-        if let UIButtonAction::InspectorEditField(e, 0, 0) = w.ui_buttons.action[bd] {
+    for bd in 0..w.ui_buttons().len() {
+        if let UIButtonAction::InspectorEditField(e, c, 0) = w.ui_buttons().action[bd] { if c != w.builtins.transform { continue; }
             if e == s.main_cube {
-                pill_entity = Some(w.ui_buttons.entity[bd]);
+                pill_entity = Some(w.ui_buttons().entity[bd]);
                 break;
             }
         }
     }
     let pill = pill_entity.expect("Transform.pos.x field pill should exist in Inspector");
-    let r = w.rects.local_rect[w.rects.dense_of(pill).unwrap()];
+    let r = w.rects().local_rect[w.rects().dense_of(pill).unwrap()];
     let center = Vec2::new((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5);
 
     // Click the 3D field pill on the angled Inspector Canvas via world-space ray
@@ -162,7 +162,7 @@ fn inspector_field_pill_click_emits_keyboard_request_and_queue_applies_edit() {
     let req = w.inspector.pending_keyboard_request.take().expect("keyboard edit request emitted");
     assert_eq!(req.entity_idx, s.main_cube.index);
     assert_eq!(req.entity_gen, s.main_cube.generation);
-    assert_eq!(req.component, ComponentKind::Transform as u8);
+    assert_eq!(req.component, pbrviz::ecs::BuiltinIds::DEFAULT.transform.raw());
     assert_eq!(req.field_idx, 0);
     assert!(!req.is_int);
     assert_eq!(req.current_text, "0.00");
@@ -178,22 +178,22 @@ fn inspector_field_pill_click_emits_keyboard_request_and_queue_applies_edit() {
     // Push a FieldEdit through the lock-free FieldEditQueue, drain, apply, and verify live text updates!
     let (tx, rx) = field_edit_queue();
     assert!(tx.push(FieldEdit {
-        id: FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 0 },
+        id: FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.transform, field_idx: 0 },
         value: FieldValue::Float(3.75),
     }));
     let mut drained = Vec::new();
     rx.drain(&mut drained);
     assert_eq!(drained.len(), 1);
     assert!(apply_field_edit(&mut w, drained[0].id, drained[0].value));
-    let td = w.transforms.dense_of(s.main_cube).unwrap();
-    assert!((w.transforms.pos[td].x - 3.75).abs() < 1e-5);
+    let td = w.transforms().dense_of(s.main_cube).unwrap();
+    assert!((w.transforms().pos[td].x - 3.75).abs() < 1e-5);
 
     // Trigger 15 Hz live value refresh and confirm Inspector pill text shows "3.75"
     w.inspector.refresh_tick = 7;
     w.tick(0.0, &pool, &sched, &mut ctx);
     let txt_e = w.inspector.live_field_texts.iter()
-        .find(|(fid, _, _)| *fid == FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 0 })
+        .find(|(fid, _, _)| *fid == FieldId { entity: s.main_cube, component: pbrviz::ecs::BuiltinIds::DEFAULT.transform, field_idx: 0 })
         .map(|&(_, te, _)| te)
         .expect("live text entry for pos.x");
-    assert_eq!(w.ui_texts.text[w.ui_texts.dense_of(txt_e).unwrap()], "3.75");
+    assert_eq!(w.ui_texts().text[w.ui_texts().dense_of(txt_e).unwrap()], "3.75");
 }

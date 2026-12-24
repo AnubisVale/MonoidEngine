@@ -245,10 +245,10 @@ pub extern "system" fn Java_com_styx_pbrviz_NativeBridge_nativeSubmitFieldEdit(
 ) {
     with(h, (), |m| {
         let a = &*m.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(comp) = crate::inspector::ComponentKind::from_u8(component as u8) {
+        if component >= 0 && component <= u16::MAX as jint {
             let id = crate::inspector::FieldId {
                 entity: crate::ecs::Entity { index: entity_idx as u32, generation: entity_gen as u32 },
-                component: comp,
+                component: crate::ecs::ComponentId(component as u16),
                 field_idx: field_idx as u8,
             };
             let value = if is_int != 0 {

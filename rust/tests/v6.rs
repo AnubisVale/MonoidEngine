@@ -39,8 +39,8 @@ fn batch_pool_disjoint_writes_and_clean_drop() {
     for _ in 0..20 { let p = BatchPool::new(); assert!(p.num_workers() >= 1); }
 }
 
-fn ro(m: ComponentMask) -> SystemAccess { SystemAccess::new(m, ComponentMask(0)) }
-fn wo(m: ComponentMask) -> SystemAccess { SystemAccess::new(ComponentMask(0), m) }
+fn ro(m: ComponentMask) -> SystemAccess { SystemAccess::new(m, ComponentMask::EMPTY) }
+fn wo(m: ComponentMask) -> SystemAccess { SystemAccess::new(ComponentMask::EMPTY, m) }
 
 #[test]
 fn scheduler_dag_hazards_independence_and_order() {
@@ -139,7 +139,7 @@ fn command_buffers_parallel_deferred_despawn() {
     assert_eq!(w.entities.alive_count, 1024);
     for (i, &e) in es.iter().enumerate() {
         if i % 2 == 0 { assert!(!w.entities.is_alive(e)); }
-        else { assert_eq!(w.buttons.toggled[w.buttons.dense_of(e).unwrap()], 1); }
+        else { assert_eq!(w.buttons().toggled[w.buttons().dense_of(e).unwrap()], 1); }
     }
 }
 
@@ -154,16 +154,16 @@ fn controller_pitch_strictly_locked_at_85_degrees_never_flips() {
         for _ in 0..n { let e = w.spawn(); w.insert_transform(e, Transform::default()); w.insert_user_input(e); w.insert_controller(e, CharacterController::default()); es.push(e); }
         for (delta, limit) in [(-10.0f32, MIN_PITCH), (10.0, MAX_PITCH), (-1.0e6, MIN_PITCH), (1.0e6, MAX_PITCH), (f32::NEG_INFINITY, MIN_PITCH), (f32::INFINITY, MAX_PITCH)] {
             for _ in 0..50 {
-                for &e in &es { { let d = w.inputs.dense_of(e).unwrap(); w.inputs.look_delta[d] = Vec2::new(0.0, delta); } }
+                for &e in &es { { let d = w.inputs().dense_of(e).unwrap(); w.inputs_mut().look_delta[d]  = Vec2::new(0.0, delta); } }
                 w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
                 for &e in &es {
-                    let p = w.controllers.pitch[w.controllers.dense_of(e).unwrap()];
+                    let p = w.controllers().pitch[w.controllers().dense_of(e).unwrap()];
                     assert_eq!(p, limit, "n={n} delta={delta}: pitch must be locked at limit");
                     assert!((MIN_PITCH..=MAX_PITCH).contains(&p));
                     // view never flips: camera up stays pointing upward
-                    let up = w.transforms.get(e).unwrap().rot * Vec3::Y;
+                    let up = w.transforms().get(e).unwrap().rot * Vec3::Y;
                     assert!(up.y > 0.08, "view flipped upside down: up={up:?}");
-                    let fwd = w.transforms.get(e).unwrap().rot * Vec3::NEG_Z;
+                    let fwd = w.transforms().get(e).unwrap().rot * Vec3::NEG_Z;
                     assert!(fwd.y.abs() < 0.997, "look never fully vertical or past it");
                 }
             }
@@ -171,9 +171,9 @@ fn controller_pitch_strictly_locked_at_85_degrees_never_flips() {
         // sweeping back and forth with huge deltas alternates exactly between the two locks
         for k in 0..20 {
             let d = if k % 2 == 0 { -10.0 } else { 10.0 };
-            for &e in &es { { let di = w.inputs.dense_of(e).unwrap(); w.inputs.look_delta[di] = Vec2::new(3.0, d); } }
+            for &e in &es { { let di = w.inputs().dense_of(e).unwrap(); w.inputs_mut().look_delta[di]  = Vec2::new(3.0, d); } }
             w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
-            let p = w.controllers.pitch[0];
+            let p = w.controllers().pitch[0];
             assert_eq!(p, if d < 0.0 { MIN_PITCH } else { MAX_PITCH });
         }
     }
@@ -181,10 +181,10 @@ fn controller_pitch_strictly_locked_at_85_degrees_never_flips() {
     let mut w = World::default();
     let e = w.spawn(); w.insert_transform(e, Transform::default());
     w.insert_controller(e, CharacterController { pitch: -100.0, ..Default::default() });
-    assert_eq!(w.controllers.pitch[0], MIN_PITCH);
+    assert_eq!(w.controllers().pitch[0], MIN_PITCH);
     let e2 = w.spawn(); w.insert_transform(e2, Transform::default());
     w.insert_controller(e2, CharacterController { pitch: 100.0, ..Default::default() });
-    assert_eq!(w.controllers.pitch[w.controllers.dense_of(e2).unwrap()], MAX_PITCH);
+    assert_eq!(w.controllers().pitch[w.controllers().dense_of(e2).unwrap()], MAX_PITCH);
     assert!((MAX_PITCH - 85f32.to_radians()).abs() < 1e-6 && (MIN_PITCH + 85f32.to_radians()).abs() < 1e-6);
     let _ = Quat::IDENTITY;
 }

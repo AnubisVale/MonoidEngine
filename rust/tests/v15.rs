@@ -13,15 +13,15 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
     w.tick(0.0, &pool, &sched, &mut ctx);
 
     // Material Editor was removed; only the Inspector Canvas remains
-    assert_eq!(w.canvases.len(), 1);
-    assert_eq!(w.names.get(s.inspector_canvas), Some("Inspector"));
+    assert_eq!(w.canvases().len(), 1);
+    assert_eq!(w.names().get(s.inspector_canvas), Some("Inspector"));
 
     // Compute world-space AABB of the Inspector Canvas (including thickness margin)
-    let cd = w.canvases.dense_of(s.inspector_canvas).unwrap();
-    let td = w.transforms.dense_of(s.inspector_canvas).unwrap();
-    let wm = w.transforms.world_mat[td];
-    let half_w = (w.canvases.width_px[cd] / w.canvases.pixels_per_unit[cd]) * 0.5;
-    let half_h = (w.canvases.height_px[cd] / w.canvases.pixels_per_unit[cd]) * 0.5;
+    let cd = w.canvases().dense_of(s.inspector_canvas).unwrap();
+    let td = w.transforms().dense_of(s.inspector_canvas).unwrap();
+    let wm = w.transforms().world_mat[td];
+    let half_w = (w.canvases().width_px[cd] / w.canvases().pixels_per_unit[cd]) * 0.5;
+    let half_h = (w.canvases().height_px[cd] / w.canvases().pixels_per_unit[cd]) * 0.5;
     let mut c_min = glam::Vec3::splat(f32::INFINITY);
     let mut c_max = glam::Vec3::splat(f32::NEG_INFINITY);
     for sx in [-1.0f32, 1.0] {
@@ -36,7 +36,7 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
 
     // Verify all 8 floor test objects have ZERO 3D AABB overlap with the Inspector Canvas
     for &e in &s.test_objects {
-        let t = w.transforms.get(e).unwrap();
+        let t = w.transforms().get(e).unwrap();
         let half = glam::Vec3::from(t.scale) * 0.5;
         let p_min = glam::Vec3::from(t.pos) - half;
         let p_max = glam::Vec3::from(t.pos) + half;
@@ -46,16 +46,16 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
         assert!(
             !overlap,
             "Prop {:?} ({p_min:?}..{p_max:?}) overlaps Inspector ({c_min:?}..{c_max:?})",
-            w.names.get(e)
+            w.names().get(e)
         );
     }
 
     // Also verify all 8 floor props sit cleanly on the floor with no pairwise overlap
     for i in 0..s.test_objects.len() {
-        let pi = glam::Vec3::from(w.transforms.get(s.test_objects[i]).unwrap().pos);
+        let pi = glam::Vec3::from(w.transforms().get(s.test_objects[i]).unwrap().pos);
         assert!((pi.y - (-1.22)).abs() < 1e-4);
         for (j, &obj_j) in s.test_objects.iter().enumerate().skip(i + 1) {
-            let pj = glam::Vec3::from(w.transforms.get(obj_j).unwrap().pos);
+            let pj = glam::Vec3::from(w.transforms().get(obj_j).unwrap().pos);
             assert!(pi.distance(pj) > 0.9, "Props {i} and {j} too close: {}", pi.distance(pj));
         }
     }
@@ -89,11 +89,11 @@ fn v15_ui_panels_are_matte_no_ssr_smear_and_have_strict_z_layering() {
 fn v15_all_five_wgsl_shaders_and_14_entry_points_validate_with_naga() {
     let mut total_entries = 0usize;
     for &(name, src) in &[
-        ("pbr.wgsl", include_str!("../src/pbr.wgsl")),
-        ("gi_hiz.wgsl", include_str!("../src/gi_hiz.wgsl")),
-        ("gi_voxel.wgsl", include_str!("../src/gi_voxel.wgsl")),
-        ("gi_resolve.wgsl", include_str!("../src/gi_resolve.wgsl")),
-        ("gi_composite.wgsl", include_str!("../src/gi_composite.wgsl")),
+        ("pbr.wgsl", include_str!("../shaders/pbr.wgsl")),
+        ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
+        ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl")),
+        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl")),
+        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
     ] {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
         let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());

@@ -10,7 +10,7 @@ fn snap(w: &World) -> RenderSnapshot {
     s
 }
 fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
-fn fid(entity: Entity, component: ComponentKind, field_idx: u8) -> FieldId {
+fn fid(entity: Entity, component: ComponentId, field_idx: u8) -> FieldId {
     FieldId { entity, component, field_idx }
 }
 
@@ -28,24 +28,24 @@ fn v14_bsdf_ecs_fields_inspector_clamps_and_gpu_alignment() {
     // Inspector exposes all 30 PbrMaterial BSDF fields
     assert_eq!(MAT_FIELDS.len(), 30);
     let comps = inspect_entity(&w, s.main_cube);
-    let mat_comp = comps.iter().find(|c| c.kind == ComponentKind::PbrMaterial).expect("PbrMaterial inspected");
+    let mat_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material).expect("PbrMaterial inspected");
     assert_eq!(mat_comp.fields.len(), 30);
 
     // Verify physical clamps on all new BSDF fields
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 12), FieldValue::Float(9.0))); // cc_ior -> 2.5
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 13), FieldValue::Float(5.0))); // spec_wt -> 2.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 14), FieldValue::Float(-1.0))); // spec_r -> 0.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 17), FieldValue::Float(-3.0))); // aniso -> -1.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 18), FieldValue::Float(420.0))); // aniso_rot -> 360.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 19), FieldValue::Float(0.85))); // sheen_r
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 22), FieldValue::Float(0.001))); // sheen_rgh -> 0.04
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 23), FieldValue::Float(2.0))); // irid -> 1.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 24), FieldValue::Float(0.2))); // irid_ior -> 1.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 25), FieldValue::Float(50.0))); // irid_nm -> 100.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 26), FieldValue::Float(0.65))); // sss
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, ComponentKind::PbrMaterial, 27), FieldValue::Float(0.9))); // sss_r
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 12), FieldValue::Float(9.0))); // cc_ior -> 2.5
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 13), FieldValue::Float(5.0))); // spec_wt -> 2.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 14), FieldValue::Float(-1.0))); // spec_r -> 0.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 17), FieldValue::Float(-3.0))); // aniso -> -1.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 18), FieldValue::Float(420.0))); // aniso_rot -> 360.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 19), FieldValue::Float(0.85))); // sheen_r
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 22), FieldValue::Float(0.001))); // sheen_rgh -> 0.04
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 23), FieldValue::Float(2.0))); // irid -> 1.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 24), FieldValue::Float(0.2))); // irid_ior -> 1.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 25), FieldValue::Float(50.0))); // irid_nm -> 100.0
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 26), FieldValue::Float(0.65))); // sss
+    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 27), FieldValue::Float(0.9))); // sss_r
 
-    let m = w.materials.get(s.main_cube).unwrap();
+    let m = w.materials().get(s.main_cube).unwrap();
     assert!(close(m.clearcoat_ior, 2.5));
     assert!(close(m.specular_weight, 2.0));
     assert!(close(m.specular_tint[0], 0.0));
@@ -81,21 +81,21 @@ fn v14_eight_showcase_test_objects_on_floor() {
     assert_eq!(s.test_objects.len(), 8);
 
     // Brushed Copper: anisotropic brushed highlights
-    let copper = w.materials.get(s.test_objects[1]).unwrap();
-    assert_eq!(w.names.get(s.test_objects[1]), Some("Brushed Copper"));
+    let copper = w.materials().get(s.test_objects[1]).unwrap();
+    assert_eq!(w.names().get(s.test_objects[1]), Some("Brushed Copper"));
     assert!(close(copper.anisotropy, 0.78));
     assert!(close(copper.anisotropy_rotation, 30.0));
 
     // Clearcoat Ruby: physical clearcoat_ior + subsurface wrap/back-scattering
-    let ruby = w.materials.get(s.test_objects[3]).unwrap();
-    assert_eq!(w.names.get(s.test_objects[3]), Some("Clearcoat Ruby"));
+    let ruby = w.materials().get(s.test_objects[3]).unwrap();
+    assert_eq!(w.names().get(s.test_objects[3]), Some("Clearcoat Ruby"));
     assert!(close(ruby.clearcoat_ior, 1.65));
     assert!(close(ruby.subsurface, 0.35));
     assert!(close(ruby.subsurface_color[0], 0.95));
 
     // Iridescent Titanium: Belcour-Barla thin-film interference
-    let ti = w.materials.get(s.test_objects[6]).unwrap();
-    assert_eq!(w.names.get(s.test_objects[6]), Some("Iridescent Titanium"));
+    let ti = w.materials().get(s.test_objects[6]).unwrap();
+    assert_eq!(w.names().get(s.test_objects[6]), Some("Iridescent Titanium"));
     assert!(close(ti.metallic, 0.95));
     assert!(close(ti.roughness, 0.18));
     assert!(close(ti.iridescence, 1.0));
@@ -103,8 +103,8 @@ fn v14_eight_showcase_test_objects_on_floor() {
     assert!(close(ti.iridescence_thickness_nm, 420.0));
 
     // Velvet Plum: Estevez-Kulla Charlie microfiber sheen
-    let velvet = w.materials.get(s.test_objects[7]).unwrap();
-    assert_eq!(w.names.get(s.test_objects[7]), Some("Velvet Plum"));
+    let velvet = w.materials().get(s.test_objects[7]).unwrap();
+    assert_eq!(w.names().get(s.test_objects[7]), Some("Velvet Plum"));
     assert!(close(velvet.metallic, 0.0));
     assert!(close(velvet.roughness, 0.85));
     assert!(close(velvet.sheen_color[0], 0.95));
@@ -189,11 +189,11 @@ fn v14_engine_frame_graph_gi_on_and_gi_off_dead_pass_culling() {
 fn v14_all_five_wgsl_shaders_and_14_entry_points_validate_with_naga() {
     let mut total_entries = 0usize;
     for &(name, src) in &[
-        ("pbr.wgsl", include_str!("../src/pbr.wgsl")),
-        ("gi_hiz.wgsl", include_str!("../src/gi_hiz.wgsl")),
-        ("gi_voxel.wgsl", include_str!("../src/gi_voxel.wgsl")),
-        ("gi_resolve.wgsl", include_str!("../src/gi_resolve.wgsl")),
-        ("gi_composite.wgsl", include_str!("../src/gi_composite.wgsl")),
+        ("pbr.wgsl", include_str!("../shaders/pbr.wgsl")),
+        ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
+        ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl")),
+        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl")),
+        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
     ] {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
         let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());

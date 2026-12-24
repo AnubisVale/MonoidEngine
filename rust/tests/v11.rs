@@ -8,7 +8,7 @@ fn snap(w: &World) -> RenderSnapshot {
     fill_snapshot(&mut s, w, 120.0, 1, 0);
     s
 }
-fn fid(e: Entity, c: ComponentKind, i: u8) -> FieldId {
+fn fid(e: Entity, c: ComponentId, i: u8) -> FieldId {
     FieldId { entity: e, component: c, field_idx: i }
 }
 fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
@@ -17,8 +17,8 @@ fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
 fn gi_entity_spawned_named_with_efficient_defaults_and_in_hierarchy() {
     let mut w = World::default();
     let s = spawn_scene(&mut w);
-    assert_eq!(w.names.get(s.gi), Some("Global Illumination"));
-    let g = w.gi.get(s.gi).expect("GlobalIllumination component present");
+    assert_eq!(w.names().get(s.gi), Some("Global Illumination"));
+    let g = w.gi().get(s.gi).expect("GlobalIllumination component present");
     assert_eq!(g, GlobalIllumination::default());
     assert!(g.enabled);
     // Default extent 12.0 over 64^3 -> voxel_size = 0.1875; gtao_radius ~ 1.8 * voxel_size
@@ -34,9 +34,9 @@ fn gi_entity_spawned_named_with_efficient_defaults_and_in_hierarchy() {
 fn gi_propagates_to_snapshot_and_falls_back_on_despawn() {
     let mut w = World::default();
     let s = spawn_scene(&mut w);
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 0), FieldValue::Int(0)));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 1), FieldValue::Float(2.5)));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 8), FieldValue::Float(1.75)));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 0), FieldValue::Int(0)));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 1), FieldValue::Float(2.5)));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 8), FieldValue::Float(1.75)));
     let sn = snap(&w);
     assert!(!sn.gi.enabled);
     assert!(close(sn.gi.voxel_diffuse_intensity, 2.5));
@@ -44,8 +44,8 @@ fn gi_propagates_to_snapshot_and_falls_back_on_despawn() {
 
     // Despawning removes the component cleanly and snapshot falls back to defaults
     assert!(w.despawn(s.gi));
-    assert!(w.gi.dense_of(s.gi).is_none());
-    assert_eq!(w.gi.len(), 0);
+    assert!(w.gi().dense_of(s.gi).is_none());
+    assert_eq!(w.gi().len(), 0);
     let sn2 = snap(&w);
     assert_eq!(sn2.gi, GlobalIllumination::default());
 }
@@ -55,38 +55,38 @@ fn gi_inspector_reflection_exposes_all_13_fields_with_clamps() {
     let mut w = World::default();
     let s = spawn_scene(&mut w);
     let comps = inspect_entity(&w, s.gi);
-    let gi_comp = comps.iter().find(|c| c.kind == ComponentKind::GlobalIllumination).expect("GI reflected");
+    let gi_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).expect("GI reflected");
     assert_eq!(gi_comp.fields.len(), 15);
-    assert_eq!(ComponentKind::from_u8(13), Some(ComponentKind::GlobalIllumination));
-    assert_eq!(ComponentKind::GlobalIllumination.name(), "GlobalIllumination");
+    assert_eq!(w.component_id::<pbrviz::scene::GlobalIlluminationStore>(), Some(pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination));
+    assert_eq!(w.store_by_id(pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination).unwrap().type_name(), "GlobalIllumination");
 
     // Check clamps on every tunable parameter
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 1), FieldValue::Float(-5.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().voxel_diffuse_intensity, 0.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 2), FieldValue::Float(99.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().voxel_specular_intensity, 8.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 1), FieldValue::Float(-5.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().voxel_diffuse_intensity, 0.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 2), FieldValue::Float(99.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().voxel_specular_intensity, 8.0));
     // Bounce strength capped at 0.85 so multi-bounce feedback can never blow up
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 3), FieldValue::Float(5.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().voxel_bounce_strength, 0.85));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 4), FieldValue::Float(0.1)));
-    assert!(close(w.gi.get(s.gi).unwrap().voxel_world_extent, 2.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 5), FieldValue::Float(10.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().gtao_intensity, 2.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 6), FieldValue::Float(0.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().gtao_radius, 0.05));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 7), FieldValue::Float(3.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().bent_normal_strength, 1.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 8), FieldValue::Float(-1.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().ssr_intensity, 0.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 9), FieldValue::Float(0.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().ssr_max_roughness, 0.05));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 10), FieldValue::Float(9.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().ssr_thickness, 2.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 11), FieldValue::Float(0.9)));
-    assert!(close(w.gi.get(s.gi).unwrap().ssr_border_fade, 0.45));
-    assert!(apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 12), FieldValue::Float(10.0)));
-    assert!(close(w.gi.get(s.gi).unwrap().specular_occlusion_strength, 2.0));
-    assert!(!apply_field_edit(&mut w, fid(s.gi, ComponentKind::GlobalIllumination, 1), FieldValue::Float(f32::NAN)));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 3), FieldValue::Float(5.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().voxel_bounce_strength, 0.85));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 4), FieldValue::Float(0.1)));
+    assert!(close(w.gi().get(s.gi).unwrap().voxel_world_extent, 2.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 5), FieldValue::Float(10.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().gtao_intensity, 2.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 6), FieldValue::Float(0.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().gtao_radius, 0.05));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 7), FieldValue::Float(3.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().bent_normal_strength, 1.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 8), FieldValue::Float(-1.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().ssr_intensity, 0.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 9), FieldValue::Float(0.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().ssr_max_roughness, 0.05));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 10), FieldValue::Float(9.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().ssr_thickness, 2.0));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 11), FieldValue::Float(0.9)));
+    assert!(close(w.gi().get(s.gi).unwrap().ssr_border_fade, 0.45));
+    assert!(apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 12), FieldValue::Float(10.0)));
+    assert!(close(w.gi().get(s.gi).unwrap().specular_occlusion_strength, 2.0));
+    assert!(!apply_field_edit(&mut w, fid(s.gi, pbrviz::ecs::BuiltinIds::DEFAULT.global_illumination, 1), FieldValue::Float(f32::NAN)));
 }
 
 #[test]
@@ -107,11 +107,11 @@ fn gi_sparse_set_swap_remove_preserves_remaining_entries() {
 #[test]
 fn all_v11_gi_shaders_validate_with_naga_and_have_expected_entry_points() {
     let shaders: &[(&str, &str, &[&str])] = &[
-        ("pbr.wgsl", include_str!("../src/pbr.wgsl"), &["vs_main", "fs_main", "vs_sky", "fs_sky", "vs_ui", "fs_ui"]),
-        ("gi_hiz.wgsl", include_str!("../src/gi_hiz.wgsl"), &["cs_hiz_copy", "cs_hiz_downsample"]),
-        ("gi_voxel.wgsl", include_str!("../src/gi_voxel.wgsl"), &["cs_voxel_inject", "cs_voxel_mip"]),
-        ("gi_resolve.wgsl", include_str!("../src/gi_resolve.wgsl"), &["cs_gi_resolve"]),
-        ("gi_composite.wgsl", include_str!("../src/gi_composite.wgsl"), &["vs_fsq", "fs_composite", "fs_tonemap"]),
+        ("pbr.wgsl", include_str!("../shaders/pbr.wgsl"), &["vs_main", "fs_main", "vs_sky", "fs_sky", "vs_ui", "fs_ui"]),
+        ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl"), &["cs_hiz_copy", "cs_hiz_downsample"]),
+        ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl"), &["cs_voxel_inject", "cs_voxel_mip"]),
+        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl"), &["cs_gi_resolve"]),
+        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl"), &["vs_fsq", "fs_composite", "fs_tonemap"]),
     ];
     for &(name, src, expected) in shaders {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
@@ -129,24 +129,24 @@ fn all_v11_gi_shaders_validate_with_naga_and_have_expected_entry_points() {
 fn floor_entity_is_10x10_named_editable_and_in_snapshot() {
     let mut w = World::default();
     let s = spawn_scene(&mut w);
-    assert_eq!(w.names.get(s.floor), Some("Floor"));
-    let t = w.transforms.get(s.floor).expect("Floor has Transform");
+    assert_eq!(w.names().get(s.floor), Some("Floor"));
+    let t = w.transforms().get(s.floor).expect("Floor has Transform");
     assert!(close(t.scale.x, 10.0) && close(t.scale.z, 10.0));
     assert!(t.pos.y < -1.0);
-    assert!(w.renderables.dense_of(s.floor).is_some());
-    let m = w.materials.get(s.floor).expect("Floor has PbrMaterial");
+    assert!(w.renderables().dense_of(s.floor).is_some());
+    let m = w.materials().get(s.floor).expect("Floor has PbrMaterial");
     assert!(m.roughness < GlobalIllumination::default().ssr_max_roughness);
     let roots = build_visible_hierarchy(&w);
     assert!(roots.iter().any(|r| r.0 == s.floor), "Floor missing from Inspector hierarchy");
     // Live-editable via Inspector
-    assert!(apply_field_edit(&mut w, fid(s.floor, ComponentKind::PbrMaterial, 5), FieldValue::Float(0.20)));
-    assert!(close(w.materials.get(s.floor).unwrap().roughness, 0.20));
+    assert!(apply_field_edit(&mut w, fid(s.floor, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 5), FieldValue::Float(0.20)));
+    assert!(close(w.materials().get(s.floor).unwrap().roughness, 0.20));
     // Propagates to snapshot (Main Cube + Child Cube + Floor = 3)
     let sn = snap(&w);
     assert_eq!(sn.instances.len(), 11);
     assert!(sn.instances.iter().any(|i| close(i.material.params[0], 0.20)));
     // Cleaned up on despawn
     assert!(w.despawn(s.floor));
-    assert!(w.materials.dense_of(s.floor).is_none());
-    assert!(w.renderables.dense_of(s.floor).is_none());
+    assert!(w.materials().dense_of(s.floor).is_none());
+    assert!(w.renderables().dense_of(s.floor).is_none());
 }

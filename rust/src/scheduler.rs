@@ -8,7 +8,10 @@
 //! * `TempWriteBuffers<T>` / `CommandBuffers`: opt-in, cache-line-aligned per-worker output buffers flushed
 //!   deterministically at the end of a node.
 use crate::ecs::{button_morph_system, button_raycast_system, character_controller_system_ex, input_ingest_system,
-    spinner_system, transform_matrix_system, Entity, World};
+    spinner_system, transform_matrix_system, BuiltinIds, ButtonStore, CharacterControllerStore, Entity,
+    ParentingStore, SpinnerStore, TransformStore, UserInputStore, World};
+use crate::locomotion::LocomotionControllerStore;
+use crate::ui::{CanvasStore, RectTransformStore, UIScrollViewStore};
 use crate::locomotion::locomotion_system;
 use crate::input_state::InputFrame;
 use crate::tap_queue::Ray;
@@ -237,7 +240,7 @@ impl CommandBuffers {
         self.inner.flush(|cmd| match cmd {
             EcsCommand::Despawn(e) => { world.despawn(e); }
             EcsCommand::SetMorphTarget { entity, toggled } => {
-                if let Some(d) = world.buttons.dense_of(entity) { world.buttons.toggled[d] = toggled & 1; }
+                if let Some(d) = world.buttons().dense_of(entity) { world.buttons_mut().toggled[d] = toggled & 1; }
             }
             EcsCommand::SetParent { child, parent } => { let _ = world.set_parent(child, parent); }
             EcsCommand::DetachParent(e) => { world.detach_parent(e); }
@@ -247,26 +250,19 @@ impl CommandBuffers {
 
 // ------------------------------------------------------------------ Scheduler
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct ComponentMask(pub u64);
+pub use crate::ecs::ComponentMask;
+
 impl ComponentMask {
-    pub const TRANSFORM: ComponentMask = ComponentMask(1 << 0);
-    pub const SPINNER: ComponentMask = ComponentMask(1 << 1);
-    pub const BUTTON: ComponentMask = ComponentMask(1 << 2);
-    pub const USER_INPUT: ComponentMask = ComponentMask(1 << 3);
-    pub const CHARACTER_CONTROLLER: ComponentMask = ComponentMask(1 << 4);
-    pub const RENDERABLE: ComponentMask = ComponentMask(1 << 5);
-    pub const STRUCTURAL: ComponentMask = ComponentMask(1 << 6);
-    pub const PARENTING: ComponentMask = ComponentMask(1 << 7);
-    pub const UI: ComponentMask = ComponentMask(1 << 8);
-    pub const PHYSICS: ComponentMask = ComponentMask(1 << 9);
-    pub const LOCOMOTION: ComponentMask = ComponentMask(1 << 10);
-    pub const fn union(self, o: ComponentMask) -> ComponentMask { ComponentMask(self.0 | o.0) }
-    pub const fn intersects(self, o: ComponentMask) -> bool { self.0 & o.0 != 0 }
-}
-impl std::ops::BitOr for ComponentMask {
-    type Output = ComponentMask;
-    fn bitor(self, o: ComponentMask) -> ComponentMask { self.union(o) }
+    pub const TRANSFORM: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.transform);
+    pub const SPINNER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.spinner);
+    pub const BUTTON: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.button);
+    pub const USER_INPUT: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.user_input);
+    pub const CHARACTER_CONTROLLER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.character_controller);
+    pub const RENDERABLE: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.renderable);
+    pub const PARENTING: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.parenting);
+    pub const UI: ComponentMask = BuiltinIds::DEFAULT.ui_mask();
+    pub const PHYSICS: ComponentMask = BuiltinIds::DEFAULT.collider_mask();
+    pub const LOCOMOTION: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.locomotion_controller);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -276,8 +272,13 @@ pub struct SystemAccess {
     pub uses_temp_writes: bool,
 }
 impl SystemAccess {
-    pub const fn new(reads: ComponentMask, writes: ComponentMask) -> Self { SystemAccess { reads, writes, uses_temp_writes: false } }
-    pub const fn with_temp_writes(mut self) -> Self { self.uses_temp_writes = true; self }
+    pub const fn new(reads: ComponentMask, writes: ComponentMask) -> Self {
+        SystemAccess { reads, writes, uses_temp_writes: false }
+    }
+    pub const fn with_temp_writes(mut self) -> Self {
+        self.uses_temp_writes = true;
+        self
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -290,8 +291,10 @@ pub struct SystemNode {
 
 /// True if running A then B could conflict (RAW, WAR or WAW).
 pub fn conflicts(a: &SystemAccess, b: &SystemAccess) -> bool {
-    a.writes.intersects(b.reads.union(b.writes)) || b.writes.intersects(a.reads)
-        || (a.writes.intersects(ComponentMask::STRUCTURAL) || b.writes.intersects(ComponentMask::STRUCTURAL))
+    a.writes.intersects(b.reads.union(b.writes))
+        || b.writes.intersects(a.reads)
+        || a.writes.intersects(ComponentMask::STRUCTURAL)
+        || b.writes.intersects(ComponentMask::STRUCTURAL)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +308,8 @@ pub enum SystemId {
     UiLayout,
     TransformMatrix,
     FlushCommands,
+    /// Runtime-plugin custom system dispatched via `Scheduler::run_tick_with`.
+    Custom(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -319,12 +324,22 @@ impl Scheduler {
     /// point from the earlier-registered to the later-registered conflicting node.
     pub fn build(specs: Vec<(SystemId, &'static str, SystemAccess)>) -> Result<Scheduler, String> {
         let n = specs.len();
-        let mut nodes: Vec<SystemNode> = specs.iter().map(|(_, name, access)| SystemNode { name, access: *access, deps: vec![], dependents: vec![] }).collect();
+        let mut nodes: Vec<SystemNode> = specs
+            .iter()
+            .map(|(_, name, access)| SystemNode {
+                name,
+                access: *access,
+                deps: vec![],
+                dependents: vec![],
+            })
+            .collect();
         let ids: Vec<SystemId> = specs.iter().map(|s| s.0).collect();
         let mut edge = vec![vec![false; n]; n];
         for a in 0..n {
             for b in (a + 1)..n {
-                if conflicts(&nodes[a].access, &nodes[b].access) { edge[a][b] = true; }
+                if conflicts(&nodes[a].access, &nodes[b].access) {
+                    edge[a][b] = true;
+                }
             }
         }
         // transitive reduction: drop a->b if a path a->...->b of length >= 2 exists
@@ -344,12 +359,17 @@ impl Scheduler {
         let orig = edge.clone();
         for a in 0..n {
             for b in 0..n {
-                if orig[a][b] && reach(&orig, a, b, true) { edge[a][b] = false; }
+                if orig[a][b] && reach(&orig, a, b, true) {
+                    edge[a][b] = false;
+                }
             }
         }
         for a in 0..n {
             for b in 0..n {
-                if edge[a][b] { nodes[a].dependents.push(b); nodes[b].deps.push(a); }
+                if edge[a][b] {
+                    nodes[a].dependents.push(b);
+                    nodes[b].deps.push(a);
+                }
             }
         }
         // Kahn with registration-order tie-break
@@ -358,56 +378,107 @@ impl Scheduler {
         let mut done = vec![false; n];
         for _ in 0..n {
             let next = (0..n).find(|&i| !done[i] && indeg[i] == 0);
-            let i = match next { Some(i) => i, None => return Err("cycle in system DAG".into()) };
+            let i = match next {
+                Some(i) => i,
+                None => return Err("cycle in system DAG".into()),
+            };
             done[i] = true;
             order.push(i);
-            for &d in &nodes[i].dependents { indeg[d] -= 1; }
+            for &d in &nodes[i].dependents {
+                indeg[d] -= 1;
+            }
         }
         Ok(Scheduler { nodes, ids, exec_order: order })
     }
 
-    /// The engine's real system graph.
+    /// The engine's default system graph keyed by `BuiltinIds::DEFAULT` `ComponentId`s.
     pub fn engine_default() -> Scheduler {
-        use ComponentMask as M;
+        Self::engine_default_for(BuiltinIds::DEFAULT)
+    }
+
+    /// Build the engine's default system graph for a specific `BuiltinIds` table.
+    pub fn engine_default_for(b: BuiltinIds) -> Scheduler {
+        let m = ComponentMask::from_id;
+        let ui = b.ui_mask();
+        let phys = b.collider_mask();
         Scheduler::build(vec![
-            (SystemId::InputIngest, "input_ingest", SystemAccess::new(M(0), M::USER_INPUT)),
-            (SystemId::CharacterController, "character_controller", SystemAccess::new(M::USER_INPUT, M::CHARACTER_CONTROLLER | M::USER_INPUT | M::TRANSFORM)),
-            (SystemId::Locomotion, "locomotion", SystemAccess::new(M::USER_INPUT | M::PHYSICS | M::PARENTING, M::LOCOMOTION | M::USER_INPUT | M::TRANSFORM | M::CHARACTER_CONTROLLER)),
-            (SystemId::Spinner, "spinner", SystemAccess::new(M::SPINNER, M::TRANSFORM)),
-            (SystemId::ButtonRaycast, "button_raycast", SystemAccess::new(M::TRANSFORM, M::BUTTON)),
-            (SystemId::ButtonMorph, "button_morph", SystemAccess::new(M(0), M::BUTTON)),
-            (SystemId::UiLayout, "ui_layout", SystemAccess::new(M::PARENTING | M::UI, M::UI | M::TRANSFORM)),
-            (SystemId::TransformMatrix, "transform_matrix", SystemAccess::new(M::TRANSFORM | M::PARENTING, M::TRANSFORM)),
-            (SystemId::FlushCommands, "flush_commands", SystemAccess::new(M(0), M::STRUCTURAL).with_temp_writes()),
+            (SystemId::InputIngest, "input_ingest", SystemAccess::new(ComponentMask::EMPTY, m(b.user_input))),
+            (SystemId::CharacterController, "character_controller", SystemAccess::new(m(b.user_input), m(b.character_controller) | m(b.user_input) | m(b.transform))),
+            (SystemId::Locomotion, "locomotion", SystemAccess::new(m(b.user_input) | phys | m(b.parenting), m(b.locomotion_controller) | m(b.user_input) | m(b.transform) | m(b.character_controller))),
+            (SystemId::Spinner, "spinner", SystemAccess::new(m(b.spinner), m(b.transform))),
+            (SystemId::ButtonRaycast, "button_raycast", SystemAccess::new(m(b.transform), m(b.button))),
+            (SystemId::ButtonMorph, "button_morph", SystemAccess::new(ComponentMask::EMPTY, m(b.button))),
+            (SystemId::UiLayout, "ui_layout", SystemAccess::new(m(b.parenting) | ui, ui | m(b.transform))),
+            (SystemId::TransformMatrix, "transform_matrix", SystemAccess::new(m(b.transform) | m(b.parenting), m(b.transform))),
+            (SystemId::FlushCommands, "flush_commands", SystemAccess::new(ComponentMask::EMPTY, ComponentMask::STRUCTURAL).with_temp_writes()),
         ]).expect("engine DAG is acyclic")
     }
 
-    pub fn order_names(&self) -> Vec<&'static str> { self.exec_order.iter().map(|&i| self.nodes[i].name).collect() }
+    pub fn order_names(&self) -> Vec<&'static str> {
+        self.exec_order.iter().map(|&i| self.nodes[i].name).collect()
+    }
 
     /// Single-fan-out execution: nodes run one at a time in topological order, each fanned out on the pool.
     pub fn run_tick(&self, world: &mut World, pool: &BatchPool, ctx: &mut TickContext) {
+        self.run_tick_with(world, pool, ctx, &mut |_, _, _, _| {});
+    }
+
+    /// Execute one tick, dispatching any `SystemId::Custom(id)` plugin nodes to `custom_runner`.
+    pub fn run_tick_with<F>(
+        &self,
+        world: &mut World,
+        pool: &BatchPool,
+        ctx: &mut TickContext,
+        custom_runner: &mut F,
+    ) where
+        F: FnMut(u32, &mut World, &BatchPool, &mut TickContext),
+    {
+        let b = world.builtins;
         for &i in &self.exec_order {
             match self.ids[i] {
-                SystemId::InputIngest => input_ingest_system(&ctx.input, &mut world.inputs),
-                SystemId::CharacterController => character_controller_system_ex(ctx.dt, pool, &mut world.controllers, &mut world.inputs, &mut world.transforms, Some(&world.locomotions)),
+                SystemId::InputIngest => input_ingest_system(&ctx.input, world.inputs_mut()),
+                SystemId::CharacterController => {
+                    let (ctrl, inp, tr, loco) = world.registry.split_4_mut::<
+                        CharacterControllerStore,
+                        UserInputStore,
+                        TransformStore,
+                        LocomotionControllerStore,
+                    >(b.character_controller, b.user_input, b.transform, b.locomotion_controller);
+                    character_controller_system_ex(ctx.dt, pool, ctrl, inp, tr, Some(loco));
+                }
                 SystemId::Locomotion => locomotion_system(ctx.dt, world),
-                SystemId::Spinner => spinner_system(ctx.dt, pool, &world.spinners, &mut world.transforms),
+                SystemId::Spinner => {
+                    let (sp, tr) = world.registry.split_2_mut::<SpinnerStore, TransformStore>(b.spinner, b.transform);
+                    spinner_system(ctx.dt, pool, sp, tr);
+                }
                 SystemId::ButtonRaycast => {
                     if !ctx.rays.is_empty() {
-                        ctx.button_hits += button_raycast_system(ctx.rays, &mut world.buttons, &world.transforms);
+                        let (bt, tr) = world.registry.split_2_mut::<ButtonStore, TransformStore>(b.button, b.transform);
+                        ctx.button_hits += button_raycast_system(ctx.rays, bt, tr);
                     }
                 }
-                SystemId::ButtonMorph => button_morph_system(ctx.dt, pool, &mut world.buttons),
+                SystemId::ButtonMorph => button_morph_system(ctx.dt, pool, world.buttons_mut()),
                 SystemId::UiLayout => {
                     if !ctx.pointer_events.is_empty() {
                         ui_pointer_system(ctx.pointer_events, world);
                     }
                     crate::ui::ui_scroll_inertia_system(ctx.dt, world);
                     crate::inspector::inspector_tick_system(world);
-                    ui_layout_system(pool, &mut world.transforms, &mut world.parenting, &world.canvases, &mut world.rects, &world.ui_scroll_views);
+                    let (tr, par, canv, rects, scrolls) = world.registry.split_5_mut::<
+                        TransformStore,
+                        ParentingStore,
+                        CanvasStore,
+                        RectTransformStore,
+                        UIScrollViewStore,
+                    >(b.transform, b.parenting, b.canvas, b.rect_transform, b.ui_scroll_view);
+                    ui_layout_system(pool, tr, par, canv, rects, scrolls);
                 }
-                SystemId::TransformMatrix => transform_matrix_system(pool, &mut world.transforms, &mut world.parenting),
+                SystemId::TransformMatrix => {
+                    let (tr, par) = world.registry.split_2_mut::<TransformStore, ParentingStore>(b.transform, b.parenting);
+                    transform_matrix_system(pool, tr, par);
+                }
                 SystemId::FlushCommands => ctx.commands.flush(world),
+                SystemId::Custom(id) => custom_runner(id, world, pool, ctx),
             }
         }
     }
@@ -415,7 +486,14 @@ impl Scheduler {
 
 impl TickContext {
     pub fn new(num_workers: usize) -> TickContext {
-        TickContext { dt: 0.0, input: InputFrame::default(), rays: &[], pointer_events: &[], commands: CommandBuffers::new(num_workers), button_hits: 0 }
+        TickContext {
+            dt: 0.0,
+            input: InputFrame::default(),
+            rays: &[],
+            pointer_events: &[],
+            commands: CommandBuffers::new(num_workers),
+            button_hits: 0,
+        }
     }
 }
 

@@ -10,7 +10,7 @@ A compact, unlit-free, physically based real-time 3D game engine and Android ren
 
 ## Key Features
 
-### Multi-Layer Physically Based BSDF (`rust/src/pbr.wgsl`)
+### Multi-Layer Physically Based BSDF (`rust/shaders/pbr.wgsl`)
 - Energy-conserving multi-scattering GGX (Turquin direct + Fdez-Agüera indirect) and Frostbite rough diffuse
 - Height-correlated isotropic and anisotropic GGX microfacet specular
 - `KHR_materials_specular` (`ior`, `specular_weight`, `specular_tint`)
@@ -52,7 +52,7 @@ A compact, unlit-free, physically based real-time 3D game engine and Android ren
 | `rust/src/inspector.rs` | Static component reflection and live in-world Inspector with breadcrumb navigation |
 | `rust/src/render_graph.rs` | Declarative render graph with dependency synthesis and dead-pass culling |
 | `rust/src/renderer.rs` | `wgpu` renderer and GPU pass builders |
-| `rust/src/*.wgsl` | WGSL shaders (`pbr`, `gi_hiz`, `gi_voxel`, `gi_resolve`, `gi_composite`) |
+| `rust/shaders/*.wgsl` | WGSL shaders (`pbr`, `gi_hiz`, `gi_voxel`, `gi_resolve`, `gi_composite`) |
 | `rust/tests/` | Host unit/integration test suite (72 tests, including `naga` WGSL validation) |
 | `android/` | Thin Android `SurfaceView` + JNI + virtual joystick + IME bridge |
 | `build.sh` | Cross-compiles `aarch64-linux-android` Rust library and packages/signs the APK |

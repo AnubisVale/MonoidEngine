@@ -20,25 +20,25 @@ fn hierarchy_links_set_detach_reparent_and_sibling_removal() {
     // children are pushed to the front: newest first
     assert_eq!(kids(&w, p), vec![c[3], c[2], c[1], c[0]]);
     assert_eq!(w.child_count_of(p), 4);
-    for &x in &c { assert_eq!(w.parent_of(x), Some(p)); assert_eq!(w.parenting.depth_of(x), 1); }
+    for &x in &c { assert_eq!(w.parent_of(x), Some(p)); assert_eq!(w.parenting().depth_of(x), 1); }
     assert_eq!(w.parent_of(p), None);
-    w.parenting.check_invariants().unwrap();
+    w.parenting().check_invariants().unwrap();
 
     // remove first child (front of list)
     assert!(w.detach_parent(c[3]));
     assert_eq!(kids(&w, p), vec![c[2], c[1], c[0]]);
     assert_eq!(w.parent_of(c[3]), None);
-    assert_eq!(w.parenting.depth_of(c[3]), 0);
-    w.parenting.check_invariants().unwrap();
+    assert_eq!(w.parenting().depth_of(c[3]), 0);
+    w.parenting().check_invariants().unwrap();
     // remove middle
     assert!(w.detach_parent(c[1]));
     assert_eq!(kids(&w, p), vec![c[2], c[0]]);
-    w.parenting.check_invariants().unwrap();
+    w.parenting().check_invariants().unwrap();
     // remove last
     assert!(w.detach_parent(c[0]));
     assert_eq!(kids(&w, p), vec![c[2]]);
     assert_eq!(w.child_count_of(p), 1);
-    w.parenting.check_invariants().unwrap();
+    w.parenting().check_invariants().unwrap();
     assert!(!w.detach_parent(c[0]), "already a root");
 
     // reparent between parents
@@ -47,7 +47,7 @@ fn hierarchy_links_set_detach_reparent_and_sibling_removal() {
     assert_eq!(w.child_count_of(p), 0);
     assert!(kids(&w, p).is_empty());
     assert_eq!(kids(&w, q), vec![c[2]]);
-    w.parenting.check_invariants().unwrap();
+    w.parenting().check_invariants().unwrap();
 
     // ancestors / descendants
     w.set_parent(c[0], c[2]).unwrap();
@@ -56,14 +56,14 @@ fn hierarchy_links_set_detach_reparent_and_sibling_removal() {
     let d = w.descendants_of(q);
     assert_eq!(d.len(), 3);
     assert!(d.contains(&c[0]) && d.contains(&c[1]) && d.contains(&c[2]));
-    assert_eq!(w.parenting.depth_of(c[1]), 3);
-    w.parenting.check_invariants().unwrap();
+    assert_eq!(w.parenting().depth_of(c[1]), 3);
+    w.parenting().check_invariants().unwrap();
     // reparent a subtree: depths shift
     w.set_parent(c[2], p).unwrap();
-    assert_eq!(w.parenting.depth_of(c[2]), 1);
-    assert_eq!(w.parenting.depth_of(c[0]), 2);
-    assert_eq!(w.parenting.depth_of(c[1]), 3);
-    w.parenting.check_invariants().unwrap();
+    assert_eq!(w.parenting().depth_of(c[2]), 1);
+    assert_eq!(w.parenting().depth_of(c[0]), 2);
+    assert_eq!(w.parenting().depth_of(c[1]), 3);
+    w.parenting().check_invariants().unwrap();
     // dead entity
     let dead = ent(&mut w);
     w.despawn(dead);
@@ -85,15 +85,15 @@ fn hierarchy_rejects_self_parent_and_cycles_leaving_tree_intact() {
     assert_eq!(w.parent_of(b), Some(a));
     assert_eq!(w.parent_of(c), Some(b));
     assert_eq!(kids(&w, a), vec![b]);
-    w.parenting.check_invariants().unwrap();
+    w.parenting().check_invariants().unwrap();
     // deep chain cycle
     let mut chain = vec![ent(&mut w)];
     for _ in 0..50 { let e = ent(&mut w); w.set_parent(e, *chain.last().unwrap()).unwrap(); chain.push(e); }
     assert_eq!(w.set_parent(chain[0], chain[50]), Err(HierarchyError::Cycle));
-    w.parenting.check_invariants().unwrap();
+    w.parenting().check_invariants().unwrap();
 }
 
-fn wm(w: &World, e: Entity) -> Mat4 { w.transforms.world_mat[w.transforms.dense_of(e).unwrap()] }
+fn wm(w: &World, e: Entity) -> Mat4 { w.transforms().world_mat[w.transforms().dense_of(e).unwrap()] }
 fn close(a: &Mat4, b: &Mat4, eps: f32) -> bool {
     a.to_cols_array().iter().zip(b.to_cols_array().iter()).all(|(x, y)| (x - y).abs() <= eps * (1.0 + y.abs()))
 }
@@ -105,9 +105,9 @@ fn despawn_detaches_children_and_recursive_despawn_removes_subtree() {
     let mut ctx = TickContext::new(pool.num_workers());
     let mut w = World::default();
     let root = ent(&mut w);
-    { let d = w.transforms.dense_of(root).unwrap(); w.transforms.pos[d] = Vec3A::new(1.0, 2.0, 3.0); }
+    { let d = w.transforms().dense_of(root).unwrap(); w.transforms_mut().pos[d]  = Vec3A::new(1.0, 2.0, 3.0); }
     let mid = ent(&mut w);
-    { let d = w.transforms.dense_of(mid).unwrap(); w.transforms.pos[d] = Vec3A::new(0.0, 1.0, 0.0); }
+    { let d = w.transforms().dense_of(mid).unwrap(); w.transforms_mut().pos[d]  = Vec3A::new(0.0, 1.0, 0.0); }
     let k1 = ent(&mut w); let k2 = ent(&mut w);
     let g = ent(&mut w);
     w.set_parent(mid, root).unwrap();
@@ -120,30 +120,30 @@ fn despawn_detaches_children_and_recursive_despawn_removes_subtree() {
     for &k in &[k1, k2] {
         assert!(w.entities.is_alive(k));
         assert_eq!(w.parent_of(k), None);
-        assert_eq!(w.parenting.depth_of(k), 0);
+        assert_eq!(w.parenting().depth_of(k), 0);
     }
     assert_eq!(w.parent_of(g), Some(k1));
-    assert_eq!(w.parenting.depth_of(g), 1);
+    assert_eq!(w.parenting().depth_of(g), 1);
     assert_eq!(w.child_count_of(root), 0);
-    assert!(w.parenting.dense_of(mid).is_none());
-    w.parenting.check_invariants().unwrap();
+    assert!(w.parenting().dense_of(mid).is_none());
+    w.parenting().check_invariants().unwrap();
     w.tick(0.0, &pool, &sched, &mut ctx);
     for &k in &[k1, k2, g, root] { assert!(wm(&w, k).is_finite()); }
     // k1 became a root: world == local
-    let d = w.transforms.dense_of(k1).unwrap();
-    let local = Mat4::from_scale_rotation_translation(w.transforms.scale[d].into(), w.transforms.rot[d], w.transforms.pos[d].into());
+    let d = w.transforms().dense_of(k1).unwrap();
+    let local = Mat4::from_scale_rotation_translation(w.transforms().scale[d].into(), w.transforms().rot[d], w.transforms().pos[d].into());
     assert!(close(&wm(&w, k1), &local, 1e-6));
 
     // recursive despawn
     let n = w.despawn_recursive(k1);
     assert_eq!(n, 2);
     assert!(!w.entities.is_alive(k1) && !w.entities.is_alive(g));
-    assert!(w.parenting.dense_of(k1).is_none() && w.parenting.dense_of(g).is_none());
-    assert!(w.transforms.dense_of(g).is_none());
-    w.parenting.check_invariants().unwrap();
+    assert!(w.parenting().dense_of(k1).is_none() && w.parenting().dense_of(g).is_none());
+    assert!(w.transforms().dense_of(g).is_none());
+    w.parenting().check_invariants().unwrap();
     assert_eq!(w.despawn_recursive(k1), 0);
     w.tick(0.0, &pool, &sched, &mut ctx);
-    assert!(w.transforms.world_mat.iter().all(|m| m.is_finite()));
+    assert!(w.transforms().world_mat.iter().all(|m| m.is_finite()));
     // stale handle reuse: respawn into recycled slot must not inherit links
     let fresh = ent(&mut w);
     assert_eq!(w.parent_of(fresh), None);
@@ -165,7 +165,7 @@ fn multilevel_transform_math_matches_analytic_product() {
     let es: Vec<Entity> = locals.iter().map(|&t| { let e = w.spawn(); w.insert_transform(e, t); e }).collect();
     for i in 1..4 { w.set_parent(es[i], es[i - 1]).unwrap(); }
     w.tick(0.0, &pool, &sched, &mut ctx);
-    assert_eq!(w.parenting.max_depth, 3);
+    assert_eq!(w.parenting().max_depth, 3);
     let m: Vec<Mat4> = locals.iter().map(|t| Mat4::from_scale_rotation_translation(t.scale.into(), t.rot, t.pos.into())).collect();
     let mut expect = Mat4::IDENTITY;
     for i in 0..4 {
@@ -180,12 +180,12 @@ fn multilevel_transform_math_matches_analytic_product() {
 }
 
 fn local_of(w: &World, e: Entity) -> Mat4 {
-    let d = w.transforms.dense_of(e).unwrap();
-    Mat4::from_scale_rotation_translation(w.transforms.scale[d].into(), w.transforms.rot[d], w.transforms.pos[d].into())
+    let d = w.transforms().dense_of(e).unwrap();
+    Mat4::from_scale_rotation_translation(w.transforms().scale[d].into(), w.transforms().rot[d], w.transforms().pos[d].into())
 }
 fn reference(w: &World, e: Entity) -> Mat4 {
     let mut m = local_of(w, e);
-    for a in w.ancestors_of(e) { if w.transforms.dense_of(a).is_some() { m = local_of(w, a) * m; } }
+    for a in w.ancestors_of(e) { if w.transforms().dense_of(a).is_some() { m = local_of(w, a) * m; } }
     m
 }
 
@@ -205,10 +205,10 @@ fn parallel_wide_deep_hierarchy_matches_recursive_reference() {
         while es.len() < 2048 {
             let parent = level[(rnd() * level.len() as f32) as usize % level.len()];
             let e = ent(&mut w);
-            let d = w.transforms.dense_of(e).unwrap();
-            w.transforms.pos[d] = Vec3A::new(rnd() * 4.0 - 2.0, rnd() * 4.0 - 2.0, rnd() * 4.0 - 2.0);
-            w.transforms.rot[d] = Quat::from_euler(glam::EulerRot::XYZ, rnd() * 3.0, rnd() * 3.0, rnd() * 3.0);
-            w.transforms.scale[d] = Vec3A::new(0.5 + rnd(), 0.5 + rnd(), 0.5 + rnd());
+            let d = w.transforms().dense_of(e).unwrap();
+            w.transforms_mut().pos[d]  = Vec3A::new(rnd() * 4.0 - 2.0, rnd() * 4.0 - 2.0, rnd() * 4.0 - 2.0);
+            w.transforms_mut().rot[d]  = Quat::from_euler(glam::EulerRot::XYZ, rnd() * 3.0, rnd() * 3.0, rnd() * 3.0);
+            w.transforms_mut().scale[d]  = Vec3A::new(0.5 + rnd(), 0.5 + rnd(), 0.5 + rnd());
             w.set_parent(e, parent).unwrap();
             es.push(e);
             if rnd() < 0.3 { level.push(e); }
@@ -216,19 +216,19 @@ fn parallel_wide_deep_hierarchy_matches_recursive_reference() {
         for step in 0..10 {
             // animate locals
             for (i, &e) in es.iter().enumerate() {
-                let d = w.transforms.dense_of(e).unwrap();
-                w.transforms.rot[d] = (Quat::from_rotation_y(0.01 * (i % 7) as f32) * w.transforms.rot[d]).normalize();
+                let d = w.transforms().dense_of(e).unwrap();
+                w.transforms_mut().rot[d]  = (Quat::from_rotation_y(0.01 * (i % 7) as f32) * w.transforms().rot[d]).normalize();
             }
             w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
             for &e in &es {
                 assert!(close(&wm(&w, e), &reference(&w, e), 1e-5), "workers={workers} step={step} entity={e:?}");
             }
         }
-        assert!(w.parenting.max_depth >= 4, "depth {}", w.parenting.max_depth);
-        let rev = w.parenting.revision;
+        assert!(w.parenting().max_depth >= 4, "depth {}", w.parenting().max_depth);
+        let rev = w.parenting().revision;
         w.tick(0.0, &pool, &sched, &mut ctx);
-        assert!(!w.parenting.dirty && w.parenting.revision == rev, "no rebuild on steady-state frames");
-        w.parenting.check_invariants().unwrap();
+        assert!(!w.parenting().dirty && w.parenting().revision == rev, "no rebuild on steady-state frames");
+        w.parenting().check_invariants().unwrap();
 
         // deferred commands
         let a = es[0]; let b = es[1];
@@ -239,7 +239,7 @@ fn parallel_wide_deep_hierarchy_matches_recursive_reference() {
         assert_eq!(w.parent_of(b), Some(a));
         assert_eq!(w.parent_of(es[3]), None);
         for &e in &es { assert!(close(&wm(&w, e), &reference(&w, e), 1e-5)); }
-        w.parenting.check_invariants().unwrap();
+        w.parenting().check_invariants().unwrap();
     }
 }
 
@@ -253,15 +253,15 @@ fn live_scene_has_parented_child_cube_and_publishes_both() {
     assert_eq!(w.parent_of(s.child_cube), Some(s.main_cube));
     assert_eq!(kids(&w, s.main_cube), vec![s.child_cube]);
     assert_eq!(w.child_count_of(s.main_cube), 1);
-    assert_eq!(w.parenting.depth_of(s.child_cube), 1);
-    assert_eq!(w.renderables.len(), 11);
-    assert_eq!(w.buttons.len(), 10);
-    assert_eq!(w.spinners.len(), 2);
+    assert_eq!(w.parenting().depth_of(s.child_cube), 1);
+    assert_eq!(w.renderables().len(), 11);
+    assert_eq!(w.buttons().len(), 10);
+    assert_eq!(w.spinners().len(), 2);
     assert_eq!(PLAYER_START, Vec3::new(0.0, 0.0, 4.4));
-    assert_eq!(Vec3::from(w.transforms.get(s.player).unwrap().pos), PLAYER_START);
-    let cd = w.transforms.dense_of(s.child_cube).unwrap();
-    assert_eq!(w.transforms.pos[cd], Vec3A::new(1.65, 0.0, 0.0));
-    assert_eq!(w.transforms.scale[cd], Vec3A::splat(0.42));
+    assert_eq!(Vec3::from(w.transforms().get(s.player).unwrap().pos), PLAYER_START);
+    let cd = w.transforms().dense_of(s.child_cube).unwrap();
+    assert_eq!(w.transforms().pos[cd], Vec3A::new(1.65, 0.0, 0.0));
+    assert_eq!(w.transforms().scale[cd], Vec3A::splat(0.42));
 
     // child orbits with the parent and spins on its own axis
     let start_child = { w.tick(0.0, &pool, &sched, &mut ctx); wm(&w, s.child_cube).w_axis };
@@ -297,11 +297,11 @@ fn tapping_child_cube_toggles_only_the_child_button() {
     ctx.rays = Box::leak(Box::new(rays));
     w.tick(1.0 / 120.0, &pool, &sched, &mut ctx);
     ctx.rays = &[];
-    let cb = w.buttons.dense_of(s.child_cube).unwrap();
-    let mb = w.buttons.dense_of(s.main_cube).unwrap();
+    let cb = w.buttons().dense_of(s.child_cube).unwrap();
+    let mb = w.buttons().dense_of(s.main_cube).unwrap();
     assert_eq!(ctx.button_hits, 1);
-    assert_eq!(w.buttons.toggled[cb], 1, "child toggled");
-    assert_eq!(w.buttons.toggled[mb], 0, "main untouched");
+    assert_eq!(w.buttons().toggled[cb], 1, "child toggled");
+    assert_eq!(w.buttons().toggled[mb], 0, "main untouched");
     for _ in 0..240 { w.tick(1.0 / 120.0, &pool, &sched, &mut ctx); }
-    assert!(w.buttons.morph[cb] > 0.99 && w.buttons.morph[mb] == 0.0);
+    assert!(w.buttons().morph[cb] > 0.99 && w.buttons().morph[mb] == 0.0);
 }
