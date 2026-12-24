@@ -197,5 +197,8 @@ fn cs_voxel_mip(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
-    textureStore(out_voxel_dst, vec3<i32>(gid), sum * 0.125);
+    // Area-preserving opacity for thin surfaces (1-voxel floor/UI keeps radiance across mips)
+    let alpha_out = min(1.0, sum.a * 0.25);
+    let rgb_out = select(vec3<f32>(0.0), (sum.rgb / max(sum.a, 1e-4)) * alpha_out, sum.a > 1e-4);
+    textureStore(out_voxel_dst, vec3<i32>(gid), vec4<f32>(rgb_out, alpha_out));
 }

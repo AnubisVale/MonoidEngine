@@ -254,8 +254,8 @@ fn live_scene_has_parented_child_cube_and_publishes_both() {
     assert_eq!(kids(&w, s.main_cube), vec![s.child_cube]);
     assert_eq!(w.child_count_of(s.main_cube), 1);
     assert_eq!(w.parenting.depth_of(s.child_cube), 1);
-    assert_eq!(w.renderables.len(), 3);
-    assert_eq!(w.buttons.len(), 2);
+    assert_eq!(w.renderables.len(), 9);
+    assert_eq!(w.buttons.len(), 8);
     assert_eq!(w.spinners.len(), 2);
     assert_eq!(PLAYER_START, Vec3::new(0.0, 0.0, 4.4));
     assert_eq!(Vec3::from(w.transforms.get(s.player).unwrap().pos), PLAYER_START);

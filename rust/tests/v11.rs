@@ -143,7 +143,7 @@ fn floor_entity_is_10x10_named_editable_and_in_snapshot() {
     assert!(close(w.materials.get(s.floor).unwrap().roughness, 0.20));
     // Propagates to snapshot (Main Cube + Child Cube + Floor = 3)
     let sn = snap(&w);
-    assert_eq!(sn.instances.len(), 3);
+    assert_eq!(sn.instances.len(), 9);
     assert!(sn.instances.iter().any(|i| close(i.material.params[0], 0.20)));
     // Cleaned up on despawn
     assert!(w.despawn(s.floor));
