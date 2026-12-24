@@ -382,6 +382,16 @@ components and remain editable in the Inspector.** No hidden renderer-only knobs
   - In `gi_voxel.wgsl`, never cast area-light shadow rays from non-emissive UI quads (`VoxelQuad.bounds.w`
     is negative for non-emissive panels), keep `voxel_transmittance` at `<= 12` adaptive steps, and skip
     voxel shadow marches for dim fill lights (`< 0.5`).
+  - **DepthPrepass / ForwardMrt parity (strict):** both passes MUST draw opaque meshes through the shared
+    `draw_mesh_batches` helper using `MESH_INDEX_FORMAT = wgpu::IndexFormat::Uint32` (never `Uint16`,
+    which corrupts every second triangle index into vertex 0). Both `vs_depth` and `vs_main` in
+    `pbr.wgsl` MUST share `compute_mesh_world_pos` and mark `@invariant @builtin(position)` so RDNA3
+    (Samsung Xclipse) `CompareFunction::LessEqual` never suffers 1-ULP self-rejection.
+  - **Early-Z skybox & 1-wave64 light culling:** `sky_pipe` uses `CompareFunction::LessEqual` (at `z = 1.0`)
+    and runs *after* `pbr_pipe` so opaque pixels are Early-Z rejected. `light_cull.wgsl` uses
+    `@workgroup_size(8, 8, 1)` (1 RDNA3 wave64 per 16×16 tile, 2×2 quad per thread, 4× fewer shared
+    atomics), and `gi_resolve.wgsl` `sample_clipmap` only issues a second 3D texture tap in the 15%
+    border promotion zone (`border_promote > 0.01`).
 
 ### Single-bounce VXGI & VXR (strict)
 - Voxel GI (**VXGI** & **VXR**) is **single-bounce by design**. `gi_voxel.wgsl` writes direct sun/fill

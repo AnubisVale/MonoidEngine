@@ -192,14 +192,16 @@ fn sample_clipmap_level(lvl: u32, pos: vec3<f32>, diameter: f32) -> vec4<f32> {
     return samp;
 }
 
-// Pop-free 4-level POT toroidal clipmap lookup: selects continuous level from cone diameter
-// (log2(diameter / v0)) and promotes smoothly across overlap borders L0 -> L1 -> L2 -> L3 -> skybox.
+// Pop-free 4-level POT toroidal clipmap lookup optimized for mobile Vulkan:
+// starts containment search at floor(cont_lvl) and performs a dual-level blend only across
+// the 15% overlap border zone (cuts 3D texture bandwidth ~2x vs unconditional dual-tap).
 fn sample_clipmap(pos: vec3<f32>, diameter: f32, v0: f32) -> vec4<f32> {
     let cont_lvl = clamp(log2(max(1.0, diameter / max(v0, 1e-5))), 0.0, 3.0);
+    let start_l = u32(floor(cont_lvl));
 
     var min_lvl = 4u;
     var border_promote = 0.0;
-    for (var l = 0u; l < 4u; l = l + 1u) {
+    for (var l = start_l; l < 4u; l = l + 1u) {
         let clip = u.clipmap_centers[l];
         let inv_ext = 1.0 / max(clip.w, 1e-3);
         let win_uvw = (pos - clip.xyz) * inv_ext + vec3<f32>(0.5);
@@ -216,19 +218,15 @@ fn sample_clipmap(pos: vec3<f32>, diameter: f32, v0: f32) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    let eff_lvl = clamp(max(cont_lvl, f32(min_lvl) + border_promote), 0.0, 3.0);
-    if (eff_lvl >= 2.99) {
+    if (min_lvl >= 3u) {
         return sample_clipmap_level(3u, pos, diameter);
     }
-    let l_lo = u32(floor(eff_lvl));
-    let l_hi = min(l_lo + 1u, 3u);
-    let frac = eff_lvl - f32(l_lo);
-    let s_lo = sample_clipmap_level(l_lo, pos, diameter);
-    if (frac <= 0.01) {
-        return s_lo;
+    if (border_promote > 0.01) {
+        let s_lo = sample_clipmap_level(min_lvl, pos, diameter);
+        let s_hi = sample_clipmap_level(min_lvl + 1u, pos, diameter);
+        return mix(s_lo, s_hi, border_promote);
     }
-    let s_hi = sample_clipmap_level(l_hi, pos, diameter);
-    return mix(s_lo, s_hi, frac);
+    return sample_clipmap_level(min_lvl, pos, diameter);
 }
 
 fn trace_voxel_cone(
@@ -297,7 +295,7 @@ fn trace_sun_visibility(
     var occ = 0.0;
     var t = voxel_size * (0.65 + 0.35 * jitter);
     let max_t = l3_ext * 0.50;
-    for (var s = 0; s < 12; s = s + 1) {
+    for (var s = 0; s < 10; s = s + 1) {
         if (t >= max_t || occ >= 0.96) { break; }
         let pos = origin + sun_dir * t;
         let l3_uvw = (pos - l3_clip.xyz) * l3_inv + vec3<f32>(0.5);

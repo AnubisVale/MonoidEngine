@@ -15,7 +15,30 @@ use crate::scene::MAX_LOCAL_LIGHTS;
 use crate::tap_queue::Ray;
 use crate::ui::UiInstance;
 use glam::{Mat4, Vec3};
-use mesh_cache::sync_gpu_meshes;
+use mesh_cache::{sync_gpu_meshes, GpuMeshEntry};
+
+/// Shared index format for all procedural meshes (used identically by DepthPrepass and ForwardMrtPass).
+const MESH_INDEX_FORMAT: wgpu::IndexFormat = wgpu::IndexFormat::Uint32;
+
+fn draw_mesh_batches<'a>(
+    rp: &mut wgpu::RenderPass<'a>,
+    gpu_meshes: &'a [Option<GpuMeshEntry>],
+    draw_batches: &[MeshDrawBatch],
+) {
+    for batch in draw_batches {
+        if let Some(Some(entry)) = gpu_meshes.get(batch.mesh.slot()) {
+            if entry.generation == batch.mesh.generation && entry.gpu.count > 0 {
+                rp.set_vertex_buffer(0, entry.gpu.vb.slice(..));
+                rp.set_index_buffer(entry.gpu.ib.slice(..), MESH_INDEX_FORMAT);
+                rp.draw_indexed(
+                    0..entry.gpu.count,
+                    0,
+                    batch.first_instance..(batch.first_instance + batch.instance_count),
+                );
+            }
+        }
+    }
+}
 use std::time::Instant;
 use targets::{
     build_gi_targets, make_fwd_bind, make_voxel_inject_binds, FwdBindInputs, GiTargets,
@@ -563,23 +586,7 @@ impl Renderer {
                 if ctx.count > 0 && !ctx.draw_batches.is_empty() {
                     rp.set_bind_group(0, &ctx.targets.fwd_bind, &[]);
                     rp.set_pipeline(&core.depth_pipe);
-                    for batch in ctx.draw_batches {
-                        if let Some(Some(entry)) = core.gpu_meshes.get(batch.mesh.slot()) {
-                            if entry.generation == batch.mesh.generation && entry.gpu.count > 0 {
-                                rp.set_vertex_buffer(0, entry.gpu.vb.slice(..));
-                                rp.set_index_buffer(
-                                    entry.gpu.ib.slice(..),
-                                    wgpu::IndexFormat::Uint16,
-                                );
-                                rp.draw_indexed(
-                                    0..entry.gpu.count,
-                                    0,
-                                    batch.first_instance
-                                        ..(batch.first_instance + batch.instance_count),
-                                );
-                            }
-                        }
-                    }
+                    draw_mesh_batches(&mut rp, &core.gpu_meshes, ctx.draw_batches);
                 }
             }
             FramePassKey::LightCull => {
@@ -637,28 +644,13 @@ impl Renderer {
                     occlusion_query_set: None,
                 });
                 rp.set_bind_group(0, &ctx.targets.fwd_bind, &[]);
-                rp.set_pipeline(&core.sky_pipe);
-                rp.draw(0..3, 0..1);
                 if ctx.count > 0 && !ctx.draw_batches.is_empty() {
                     rp.set_pipeline(&core.pbr_pipe);
-                    for batch in ctx.draw_batches {
-                        if let Some(Some(entry)) = core.gpu_meshes.get(batch.mesh.slot()) {
-                            if entry.generation == batch.mesh.generation && entry.gpu.count > 0 {
-                                rp.set_vertex_buffer(0, entry.gpu.vb.slice(..));
-                                rp.set_index_buffer(
-                                    entry.gpu.ib.slice(..),
-                                    wgpu::IndexFormat::Uint32,
-                                );
-                                rp.draw_indexed(
-                                    0..entry.gpu.count,
-                                    0,
-                                    batch.first_instance
-                                        ..(batch.first_instance + batch.instance_count),
-                                );
-                            }
-                        }
-                    }
+                    draw_mesh_batches(&mut rp, &core.gpu_meshes, ctx.draw_batches);
                 }
+                // Skybox runs AFTER opaque geometry at z = 1.0 with LessEqual -> Early-Z skips 100% of opaque pixels
+                rp.set_pipeline(&core.sky_pipe);
+                rp.draw(0..3, 0..1);
                 if ctx.ui_count > 0 {
                     rp.set_pipeline(&core.ui_pipe);
                     rp.set_vertex_buffer(0, core.ui_instances.slice(..));

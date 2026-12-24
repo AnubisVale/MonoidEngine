@@ -81,7 +81,7 @@ struct MrtOut {
 };
 
 struct VsOut {
-    @builtin(position) clip: vec4<f32>,
+    @invariant @builtin(position) clip: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec4<f32>,
@@ -91,6 +91,13 @@ struct VsOut {
 
 fn cofactor3(m: mat3x3<f32>) -> mat3x3<f32> {
     return mat3x3<f32>(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+}
+
+fn compute_mesh_world_pos(inst: InstanceGpu, pos_a: vec3<f32>, pos_b: vec3<f32>) -> vec4<f32> {
+    let m = clamp(inst.morph_pad.x, 0.0, 1.0);
+    let pos = mix(pos_a, pos_b, m);
+    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    return model * vec4<f32>(pos, 1.0);
 }
 
 @vertex
@@ -107,11 +114,9 @@ fn vs_main(
     let inst = instances[inst_idx];
     var o: VsOut;
     let m = clamp(inst.morph_pad.x, 0.0, 1.0);
-    let pos = mix(pos_a, pos_b, m);
+    let wp = compute_mesh_world_pos(inst, pos_a, pos_b);
     let nrm = normalize(mix(normal_a, normal_b, m));
     let tan = normalize(mix(tangent_a.xyz, tangent_b.xyz, m));
-    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
-    let wp = model * vec4<f32>(pos, 1.0);
     let lin = mat3x3<f32>(inst.m0.xyz, inst.m1.xyz, inst.m2.xyz);
     o.clip = u.view_proj * wp;
     o.world_pos = wp.xyz;
@@ -132,12 +137,9 @@ fn vs_depth(
     @location(4) normal_b: vec3<f32>,
     @location(5) tangent_b: vec4<f32>,
     @location(6) uv: vec2<f32>,
-) -> @builtin(position) vec4<f32> {
+) -> @invariant @builtin(position) vec4<f32> {
     let inst = instances[inst_idx];
-    let m = clamp(inst.morph_pad.x, 0.0, 1.0);
-    let pos = mix(pos_a, pos_b, m);
-    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
-    let wp = model * vec4<f32>(pos, 1.0);
+    let wp = compute_mesh_world_pos(inst, pos_a, pos_b);
     return u.view_proj * wp;
 }
 

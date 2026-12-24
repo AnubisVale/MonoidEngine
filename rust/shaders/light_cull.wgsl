@@ -82,7 +82,7 @@ fn norm_plane_xyz(p: vec4<f32>) -> vec3<f32> {
     return n / max(length(n), 1e-6);
 }
 
-@compute @workgroup_size(16, 16, 1)
+@compute @workgroup_size(8, 8, 1)
 fn cs_light_cull(
     @builtin(workgroup_id) wg_id: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
@@ -102,77 +102,91 @@ fn cs_light_cull(
     let full_h = u32(max(u.screen_params.y + 0.5, 1.0));
     let tiles_x = u32(max(u.tile_params.x + 0.5, 1.0));
     let tiles_y = u32(max(u.tile_params.y + 0.5, 1.0));
+    let n_local = min(u32(max(u.tile_params.z + 0.5, 0.0)), 128u);
     let tile_valid = wg_id.x < tiles_x && wg_id.y < tiles_y;
 
-    let px = wg_id.xy * 16u + lid.xy;
-    var has_depth = false;
-    var lin_z = 0.0;
+    // Each thread covers a 2x2 pixel quad inside the 16x16 tile (64 threads = 1 RDNA3 wave64)
+    var qz = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var qvalid = array<bool, 4>(false, false, false, false);
+    var t_min_z = 3.402823e38;
+    var t_max_z = 0.0;
+    var any_valid = false;
 
-    // Seed conservative tile min depth from Hi-Z mip 4 (16x16 footprint) on thread 0
-    if (local_idx == 0u && tile_valid) {
-        let max_mip = max(i32(u.light_count.y + 0.5) - 1, 0);
-        let hiz_mip = min(4, max_mip);
-        let mip_dims = vec2<i32>(textureDimensions(t_hiz, hiz_mip));
-        let hiz_coord = clamp(vec2<i32>(wg_id.xy), vec2<i32>(0), mip_dims - vec2<i32>(1));
-        let coarse_d = textureLoad(t_hiz, hiz_coord, hiz_mip).r;
-        if (coarse_d < 0.99999) {
-            atomicMin(&wg_min_z, bitcast<u32>(linearize_depth(coarse_d)));
+    if (tile_valid && n_local > 0u) {
+        let base_px = wg_id.xy * 16u + lid.xy * 2u;
+        for (var dy = 0u; dy < 2u; dy = dy + 1u) {
+            for (var dx = 0u; dx < 2u; dx = dx + 1u) {
+                let qi = dy * 2u + dx;
+                let px = base_px + vec2<u32>(dx, dy);
+                if (px.x < full_w && px.y < full_h) {
+                    let d = textureLoad(t_hiz, vec2<i32>(px), 0).r;
+                    if (d < 0.99999) {
+                        let lz = linearize_depth(d);
+                        qz[qi] = lz;
+                        qvalid[qi] = true;
+                        t_min_z = min(t_min_z, lz);
+                        t_max_z = max(t_max_z, lz);
+                        any_valid = true;
+                    }
+                }
+            }
         }
-    }
-
-    if (tile_valid && px.x < full_w && px.y < full_h) {
-        let d = textureLoad(t_hiz, vec2<i32>(px), 0).r;
-        if (d < 0.99999) {
-            lin_z = linearize_depth(d);
-            has_depth = true;
-            let z_bits = bitcast<u32>(lin_z);
-            atomicMin(&wg_min_z, z_bits);
-            atomicMax(&wg_max_z, z_bits);
+        if (any_valid) {
+            atomicMin(&wg_min_z, bitcast<u32>(t_min_z));
+            atomicMax(&wg_max_z, bitcast<u32>(t_max_z));
         }
     }
     workgroupBarrier();
 
     let min_z = bitcast<f32>(atomicLoad(&wg_min_z));
     let max_z = bitcast<f32>(atomicLoad(&wg_max_z));
-    if (has_depth && max_z >= min_z) {
-        let bit = depth_slice_bit(lin_z, min_z, max_z);
-        atomicOr(&wg_depth_mask, 1u << bit);
+    if (any_valid && max_z >= min_z) {
+        var local_dmask = 0u;
+        for (var qi = 0u; qi < 4u; qi = qi + 1u) {
+            if (qvalid[qi]) {
+                local_dmask = local_dmask | (1u << depth_slice_bit(qz[qi], min_z, max_z));
+            }
+        }
+        atomicOr(&wg_depth_mask, local_dmask);
     }
     workgroupBarrier();
 
     let tile_depth_mask = atomicLoad(&wg_depth_mask);
-    let n_local = min(u32(max(u.tile_params.z + 0.5, 0.0)), 128u);
+    if (tile_valid && tile_depth_mask != 0u && n_local > 0u) {
+        let fw = f32(full_w);
+        let fh = f32(full_h);
+        let x0 = (f32(wg_id.x * 16u) / fw) * 2.0 - 1.0;
+        let x1 = (f32(min((wg_id.x + 1u) * 16u, full_w)) / fw) * 2.0 - 1.0;
+        let y1 = 1.0 - (f32(wg_id.y * 16u) / fh) * 2.0;
+        let y0 = 1.0 - (f32(min((wg_id.y + 1u) * 16u, full_h)) / fh) * 2.0;
 
-    if (tile_valid && tile_depth_mask != 0u && local_idx < n_local) {
-        let l = local_lights[local_idx];
-        let radius = l.pos_range.w;
-        if (radius > 0.0 && l.color_int.w > 0.0) {
-            let pos_v = (u.view_mat * vec4<f32>(l.pos_range.xyz, 1.0)).xyz;
-            let lz = -pos_v.z;
-            let lmask = depth_range_bitmask(lz - radius, lz + radius, min_z, max_z);
-            if ((lmask & tile_depth_mask) != 0u) {
-                let fw = f32(full_w);
-                let fh = f32(full_h);
-                let x0 = (f32(wg_id.x * 16u) / fw) * 2.0 - 1.0;
-                let x1 = (f32(min((wg_id.x + 1u) * 16u, full_w)) / fw) * 2.0 - 1.0;
-                let y1 = 1.0 - (f32(wg_id.y * 16u) / fh) * 2.0;
-                let y0 = 1.0 - (f32(min((wg_id.y + 1u) * 16u, full_h)) / fh) * 2.0;
+        let r0 = vec4<f32>(u.proj_mat[0][0], u.proj_mat[1][0], u.proj_mat[2][0], u.proj_mat[3][0]);
+        let r1 = vec4<f32>(u.proj_mat[0][1], u.proj_mat[1][1], u.proj_mat[2][1], u.proj_mat[3][1]);
+        let r3 = vec4<f32>(u.proj_mat[0][3], u.proj_mat[1][3], u.proj_mat[2][3], u.proj_mat[3][3]);
 
-                let r0 = vec4<f32>(u.proj_mat[0][0], u.proj_mat[1][0], u.proj_mat[2][0], u.proj_mat[3][0]);
-                let r1 = vec4<f32>(u.proj_mat[0][1], u.proj_mat[1][1], u.proj_mat[2][1], u.proj_mat[3][1]);
-                let r3 = vec4<f32>(u.proj_mat[0][3], u.proj_mat[1][3], u.proj_mat[2][3], u.proj_mat[3][3]);
+        let p_left   = norm_plane_xyz(r0 - r3 * x0);
+        let p_right  = norm_plane_xyz(r3 * x1 - r0);
+        let p_bottom = norm_plane_xyz(r1 - r3 * y0);
+        let p_top    = norm_plane_xyz(r3 * y1 - r1);
 
-                let p_left   = norm_plane_xyz(r0 - r3 * x0);
-                let p_right  = norm_plane_xyz(r3 * x1 - r0);
-                let p_bottom = norm_plane_xyz(r1 - r3 * y0);
-                let p_top    = norm_plane_xyz(r3 * y1 - r1);
-
-                let inside = dot(p_left, pos_v)   >= -radius
-                          && dot(p_right, pos_v)  >= -radius
-                          && dot(p_bottom, pos_v) >= -radius
-                          && dot(p_top, pos_v)    >= -radius;
-                if (inside) {
-                    atomicOr(&wg_light_mask[local_idx >> 5u], 1u << (local_idx & 31u));
+        // 64 threads cover up to 128 lights (2 lights per thread max)
+        for (var pass_i = 0u; pass_i < 2u; pass_i = pass_i + 1u) {
+            let li = local_idx + pass_i * 64u;
+            if (li >= n_local) { break; }
+            let l = local_lights[li];
+            let radius = l.pos_range.w;
+            if (radius > 0.0 && l.color_int.w > 0.0) {
+                let pos_v = (u.view_mat * vec4<f32>(l.pos_range.xyz, 1.0)).xyz;
+                let lz = -pos_v.z;
+                let lmask = depth_range_bitmask(lz - radius, lz + radius, min_z, max_z);
+                if ((lmask & tile_depth_mask) != 0u) {
+                    let inside = dot(p_left, pos_v)   >= -radius
+                              && dot(p_right, pos_v)  >= -radius
+                              && dot(p_bottom, pos_v) >= -radius
+                              && dot(p_top, pos_v)    >= -radius;
+                    if (inside) {
+                        atomicOr(&wg_light_mask[li >> 5u], 1u << (li & 31u));
+                    }
                 }
             }
         }
