@@ -36,6 +36,8 @@ struct Uniforms {
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
     gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
     gi_params5: vec4<f32>,     // x = contact_shadow_strength, y = contact_shadow_length (scaled), z = contact_shadow_thickness (scaled), w = unused
+    clipmap_centers: array<vec4<f32>, 4>, // per-level (xyz = snapped world center, w = world extent)
+    tile_params: vec4<f32>,    // x = tiles_x, y = tiles_y, z = local_light_count, w = tile_size (16)
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -44,15 +46,18 @@ struct Uniforms {
 @group(0) @binding(3) var t_albedo_metal: texture_2d<f32>;
 @group(0) @binding(4) var t_coat_ior: texture_2d<f32>;
 @group(0) @binding(5) var t_prev_hdr: texture_2d<f32>;
-@group(0) @binding(6) var t_voxel: texture_3d<f32>;
+@group(0) @binding(6) var t_voxel_l0: texture_3d<f32>;
 @group(0) @binding(7) var s_linear: sampler;
 @group(0) @binding(8) var out_gi_diffuse: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var out_gi_specular: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(10) var s_voxel: sampler;
+@group(0) @binding(11) var t_voxel_l1: texture_3d<f32>;
+@group(0) @binding(12) var t_voxel_l2: texture_3d<f32>;
+@group(0) @binding(13) var t_voxel_l3: texture_3d<f32>;
 
 const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
-const VOXEL_DIM: f32 = 64.0;
+const VOXEL_DIM: f32 = 32.0;
 const GTAO_SLICES: i32 = 3;
 const GTAO_STEPS: i32 = 4;
 
@@ -150,6 +155,82 @@ fn voxel_edge_fade(win_uvw: vec3<f32>) -> f32 {
     return smoothstep(0.0, 0.12, voxel_edge_margin(win_uvw));
 }
 
+fn sample_clipmap_tex(lvl: u32, tor_uvw: vec3<f32>, mip: f32) -> vec4<f32> {
+    if (lvl == 0u) {
+        return textureSampleLevel(t_voxel_l0, s_voxel, tor_uvw, 0.0);
+    }
+    if (lvl == 1u) {
+        return textureSampleLevel(t_voxel_l1, s_voxel, tor_uvw, 0.0);
+    }
+    if (lvl == 2u) {
+        return textureSampleLevel(t_voxel_l2, s_voxel, tor_uvw, 0.0);
+    }
+    return textureSampleLevel(t_voxel_l3, s_voxel, tor_uvw, mip);
+}
+
+fn sample_clipmap_level(lvl: u32, pos: vec3<f32>, diameter: f32) -> vec4<f32> {
+    let clip = u.clipmap_centers[min(lvl, 3u)];
+    let extent = max(clip.w, 1e-3);
+    let inv_extent = 1.0 / extent;
+    let win_uvw = (pos - clip.xyz) * inv_extent + vec3<f32>(0.5);
+    let edge = voxel_edge_margin(win_uvw);
+    if (edge <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    var mip = 0.0;
+    if (lvl >= 3u) {
+        let vs3 = extent / VOXEL_DIM;
+        let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));
+        mip = min(clamp(log2(max(1.0, diameter / vs3)), 0.0, 3.0), max_safe_mip);
+    }
+    let tor_uvw = pos * inv_extent;
+    let samp = sample_clipmap_tex(lvl, tor_uvw, mip);
+    if (lvl >= 3u) {
+        let outer_fade = smoothstep(0.0, 0.15, edge);
+        return samp * outer_fade;
+    }
+    return samp;
+}
+
+// Pop-free 4-level POT toroidal clipmap lookup: selects continuous level from cone diameter
+// (log2(diameter / v0)) and promotes smoothly across overlap borders L0 -> L1 -> L2 -> L3 -> skybox.
+fn sample_clipmap(pos: vec3<f32>, diameter: f32, v0: f32) -> vec4<f32> {
+    let cont_lvl = clamp(log2(max(1.0, diameter / max(v0, 1e-5))), 0.0, 3.0);
+
+    var min_lvl = 4u;
+    var border_promote = 0.0;
+    for (var l = 0u; l < 4u; l = l + 1u) {
+        let clip = u.clipmap_centers[l];
+        let inv_ext = 1.0 / max(clip.w, 1e-3);
+        let win_uvw = (pos - clip.xyz) * inv_ext + vec3<f32>(0.5);
+        let edge = voxel_edge_margin(win_uvw);
+        if (edge > 0.0) {
+            min_lvl = l;
+            if (l < 3u) {
+                border_promote = 1.0 - smoothstep(0.0, 0.15, edge);
+            }
+            break;
+        }
+    }
+    if (min_lvl >= 4u) {
+        return vec4<f32>(0.0);
+    }
+
+    let eff_lvl = clamp(max(cont_lvl, f32(min_lvl) + border_promote), 0.0, 3.0);
+    if (eff_lvl >= 2.99) {
+        return sample_clipmap_level(3u, pos, diameter);
+    }
+    let l_lo = u32(floor(eff_lvl));
+    let l_hi = min(l_lo + 1u, 3u);
+    let frac = eff_lvl - f32(l_lo);
+    let s_lo = sample_clipmap_level(l_lo, pos, diameter);
+    if (frac <= 0.01) {
+        return s_lo;
+    }
+    let s_hi = sample_clipmap_level(l_hi, pos, diameter);
+    return mix(s_lo, s_hi, frac);
+}
+
 fn trace_voxel_cone(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -165,33 +246,28 @@ fn trace_voxel_cone(
     var acc = vec3<f32>(0.0);
     var alpha = 0.0;
     var occ = 0.0;
+    let l3_clip = u.clipmap_centers[3];
+    let l3_ext = max(l3_clip.w, extent);
+    let l3_inv = 1.0 / l3_ext;
     // Clear the emitter's own voxel shell with subtle IGN jitter to eliminate slice banding
     var t = t_start_mult * voxel_size * (0.90 + 0.20 * jitter);
-    let max_t = extent * 0.85;
-    let inv_extent = 1.0 / extent;
-    let inv_voxel_size = 1.0 / voxel_size;
+    let max_t = l3_ext * 0.55;
 
     for (var s = 0; s < max_steps; s = s + 1) {
         if (occ >= 0.985 || t > max_t) { break; }
         let diameter = max(voxel_size, 2.0 * tan_half_angle * t);
         let pos = origin + dir * t;
-        let win_uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
-        if (any(win_uvw <= vec3<f32>(0.0)) || any(win_uvw >= vec3<f32>(1.0))) {
+        let l3_uvw = (pos - l3_clip.xyz) * l3_inv + vec3<f32>(0.5);
+        if (any(l3_uvw <= vec3<f32>(0.0)) || any(l3_uvw >= vec3<f32>(1.0))) {
             break;
         }
-        let edge = voxel_edge_margin(win_uvw);
-        let edge_fade = smoothstep(0.0, 0.12, edge);
-        // Clamp mip LOD near active-window border so trilinear taps never bleed across the toroidal wrap seam
-        let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));
-        let mip = min(clamp(log2(max(1.0, diameter * inv_voxel_size)), 0.0, 5.0), max_safe_mip);
+        let samp = sample_clipmap(pos, diameter, voxel_size);
         let dt = max(voxel_size * step_mult, diameter * step_mult);
-        let tor_uvw = pos * inv_extent;
-        let samp = textureSampleLevel(t_voxel, s_voxel, tor_uvw, mip);
         // Beer-Lambert step-size opacity correction: alpha_corr = 1 - (1 - a)^(dt / diameter)
         let ratio = dt / diameter;
-        let a_raw = clamp(samp.a, 0.0, 0.999) * edge_fade;
+        let a_raw = clamp(samp.a, 0.0, 0.999);
         let a_corr = 1.0 - pow(1.0 - a_raw, ratio);
-        let rad_corr = select(vec3<f32>(0.0), (samp.rgb * edge_fade) * (a_corr / max(a_raw, 1e-5)), a_raw > 1e-5);
+        let rad_corr = select(vec3<f32>(0.0), samp.rgb * (a_corr / max(a_raw, 1e-5)), a_raw > 1e-5);
         acc = acc + (1.0 - alpha) * rad_corr;
         alpha = alpha + (1.0 - alpha) * a_corr;
         let a_occ = max(a_corr, a_raw * 0.92);
@@ -201,7 +277,7 @@ fn trace_voxel_cone(
     return vec4<f32>(acc, occ);
 }
 
-// Fast 10-step occupancy-only voxel sun shadow march (strictly single-bounce-free direct visibility).
+// Fast 12-step occupancy-only 4-level clipmap voxel sun shadow march (strictly single-bounce-free direct visibility).
 fn trace_sun_visibility(
     origin: vec3<f32>,
     sun_dir: vec3<f32>,
@@ -210,27 +286,26 @@ fn trace_sun_visibility(
     voxel_center: vec3<f32>,
     jitter: f32,
 ) -> f32 {
-    let inv_extent = 1.0 / extent;
-    let start_uvw = (origin - voxel_center) * inv_extent + vec3<f32>(0.5);
+    let l3_clip = u.clipmap_centers[3];
+    let l3_ext = max(l3_clip.w, extent);
+    let l3_inv = 1.0 / l3_ext;
+    let start_uvw = (origin - l3_clip.xyz) * l3_inv + vec3<f32>(0.5);
     if (any(start_uvw <= vec3<f32>(0.0)) || any(start_uvw >= vec3<f32>(1.0))) {
         return 1.0;
     }
     let start_fade = voxel_edge_fade(start_uvw);
     var occ = 0.0;
     var t = voxel_size * (0.65 + 0.35 * jitter);
-    let max_t = extent * 0.55;
-    for (var s = 0; s < 10; s = s + 1) {
+    let max_t = l3_ext * 0.50;
+    for (var s = 0; s < 12; s = s + 1) {
         if (t >= max_t || occ >= 0.96) { break; }
         let pos = origin + sun_dir * t;
-        let win_uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
-        if (any(win_uvw <= vec3<f32>(0.0)) || any(win_uvw >= vec3<f32>(1.0))) { break; }
-        let edge = voxel_edge_margin(win_uvw);
-        let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));
-        let mip = min(clamp(0.4 + f32(s) * 0.14, 0.0, 2.0), max_safe_mip);
-        let tor_uvw = pos * inv_extent;
-        let a = clamp(textureSampleLevel(t_voxel, s_voxel, tor_uvw, mip).a, 0.0, 1.0);
+        let l3_uvw = (pos - l3_clip.xyz) * l3_inv + vec3<f32>(0.5);
+        if (any(l3_uvw <= vec3<f32>(0.0)) || any(l3_uvw >= vec3<f32>(1.0))) { break; }
+        let diameter = max(voxel_size, t * 0.16);
+        let a = clamp(sample_clipmap(pos, diameter, voxel_size).a, 0.0, 1.0);
         occ = occ + (1.0 - occ) * min(1.0, a * 1.35);
-        t = t + voxel_size * (0.95 + f32(s) * 0.18);
+        t = t + max(voxel_size * (0.95 + f32(s) * 0.25), diameter * 0.95);
     }
     return clamp(1.0 - occ * start_fade, 0.0, 1.0);
 }

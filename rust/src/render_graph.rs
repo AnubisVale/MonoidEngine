@@ -490,8 +490,10 @@ impl<K> RenderGraphBuilder<K> {
 /// Typed pass key for the PBR + 4-part Hybrid GI + Visibility Bitmask GTGI frame graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FramePassKey {
-    ForwardMrt,
+    DepthPrepass,
     HiZPyramid,
+    LightCull,
+    ForwardMrt,
     VoxelInject,
     VoxelMipmap,
     GiResolve,
@@ -540,26 +542,29 @@ pub fn build_engine_frame_graph(
     let g_coat_ior = g.create_texture("g_coat_ior", tex2d(fw, fh, 1, "Rgba8Unorm"));
     let depth = g.create_texture("depth", tex2d(fw, fh, 1, "Depth32Float"));
     let hiz_depth = g.create_texture("hiz_depth", tex2d(fw, fh, hiz_mips, "R32Float"));
+    let tile_light_masks = g.create_buffer(
+        "tile_light_masks",
+        BufferDesc {
+            size: ((fw.div_ceil(16) * fh.div_ceil(16)) as u64) * 16,
+            imported: false,
+        },
+    );
     let gi_diffuse = g.create_texture("gi_diffuse", tex2d(hw, hh, 1, "Rgba16Float"));
     let gi_specular = g.create_texture("gi_specular", tex2d(hw, hh, 1, "Rgba16Float"));
     let lit_hdr = g.create_texture("lit_hdr", tex2d(fw, fh, 1, "Rgba16Float"));
 
     // Persistent / external imported resources
-    let voxel_prev = g.import_texture("voxel_prev", tex3d(64, 6, "Rgba16Float"));
-    let voxel_curr = g.import_texture("voxel_curr", tex3d(64, 6, "Rgba16Float"));
+    let voxel_prev = g.import_texture("voxel_prev", tex3d(32, 4, "Rgba16Float"));
+    let voxel_curr = g.import_texture("voxel_curr", tex3d(32, 4, "Rgba16Float"));
     let prev_hdr = g.import_texture("prev_hdr", tex2d(fw, fh, 1, "Rgba16Float"));
     let swapchain = g.import_texture("swapchain", tex2d(fw, fh, 1, "Surface"));
 
     g.add_pass(
-        "ForwardMrtPass",
+        "DepthPrepass",
         PassKind::Render,
-        FramePassKey::ForwardMrt,
+        FramePassKey::DepthPrepass,
         |p| {
-            p.write(direct_hdr)
-                .write(g_normal_rough)
-                .write(g_albedo_metal)
-                .write(g_coat_ior)
-                .write(depth);
+            p.write(depth);
         },
     );
 
@@ -569,6 +574,29 @@ pub fn build_engine_frame_graph(
         FramePassKey::HiZPyramid,
         |p| {
             p.read(depth).write(hiz_depth);
+        },
+    );
+
+    g.add_pass(
+        "LightCullPass",
+        PassKind::Compute,
+        FramePassKey::LightCull,
+        |p| {
+            p.read(hiz_depth).write(tile_light_masks);
+        },
+    );
+
+    g.add_pass(
+        "ForwardMrtPass",
+        PassKind::Render,
+        FramePassKey::ForwardMrt,
+        |p| {
+            p.read(depth)
+                .read(tile_light_masks)
+                .write(direct_hdr)
+                .write(g_normal_rough)
+                .write(g_albedo_metal)
+                .write(g_coat_ior);
         },
     );
 

@@ -302,9 +302,11 @@ fn v14_engine_frame_graph_gi_on_and_gi_off_dead_pass_culling() {
         "all 8 passes live when GI enabled"
     );
     let names_on = on.pass_names();
-    assert_eq!(names_on.len(), 8);
+    assert_eq!(names_on.len(), 10);
     let idx = |name: &str| names_on.iter().position(|&n| n == name).unwrap();
-    assert!(idx("ForwardMrtPass") < idx("HiZPyramidPass"));
+    assert!(idx("DepthPrepass") < idx("HiZPyramidPass"));
+    assert!(idx("HiZPyramidPass") < idx("LightCullPass"));
+    assert!(idx("LightCullPass") < idx("ForwardMrtPass"));
     assert!(idx("VoxelInjectPass") < idx("VoxelMipmapPass"));
     assert!(idx("HiZPyramidPass") < idx("GiResolvePass"));
     assert!(idx("VoxelMipmapPass") < idx("GiResolvePass"));
@@ -316,11 +318,17 @@ fn v14_engine_frame_graph_gi_on_and_gi_off_dead_pass_culling() {
     let off = build_engine_frame_graph(1080, 2340, false).expect("GI-off graph compiles");
     assert_eq!(
         off.pass_names(),
-        vec!["ForwardMrtPass", "CompositePass", "ToneMapPass"]
+        vec![
+            "DepthPrepass",
+            "HiZPyramidPass",
+            "LightCullPass",
+            "ForwardMrtPass",
+            "CompositePass",
+            "ToneMapPass",
+        ]
     );
-    assert_eq!(off.culled_passes.len(), 5);
+    assert_eq!(off.culled_passes.len(), 4);
     for culled in [
-        "HiZPyramidPass",
         "VoxelInjectPass",
         "VoxelMipmapPass",
         "GiResolvePass",
@@ -358,5 +366,5 @@ fn v14_all_five_wgsl_shaders_and_14_entry_points_validate_with_naga() {
         v.validate(&m).unwrap_or_else(|e| panic!("{name}: {:?}", e));
         total_entries += m.entry_points.len();
     }
-    assert_eq!(total_entries, 14);
+    assert_eq!(total_entries, 15);
 }

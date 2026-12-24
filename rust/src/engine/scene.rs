@@ -21,6 +21,7 @@ pub struct SceneEntities {
     pub key_light: Entity,
     pub fill_light: Entity,
     pub rim_light: Entity,
+    pub local_lights: Vec<Entity>,
 }
 
 /// Default scene: spinning showcase button cube + child, 100x100m pure-Box floor, 8 PBR test cubes,
@@ -811,6 +812,78 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         0.6,
     );
 
+    // Physical local lights (2.5D Tiled Forward+): warm/cool parkour accents & showcase spotlight.
+    // Positioned well outside the Cornell Box so the Cornell Box remains 100% physically accurate.
+    let mut local_lights = Vec::new();
+    let spawn_local = |world: &mut World, name: &str, pos: Vec3, dir: Vec3, light: LocalLight| {
+        let e = world.spawn();
+        world.insert_name(e, name);
+        world.insert_transform(
+            e,
+            Transform {
+                pos: pos.into(),
+                rot: crate::scene::rotation_facing(dir),
+                ..Default::default()
+            },
+        );
+        world.insert_local_light(e, light);
+        e
+    };
+    local_lights.push(spawn_local(
+        world,
+        "Parkour Amber Lamp",
+        Vec3::new(0.0, 2.6, 5.5),
+        Vec3::NEG_Y,
+        LocalLight {
+            color: [1.0, 0.72, 0.38],
+            intensity: 18.0,
+            range: 11.0,
+            is_spot: false,
+            ..Default::default()
+        },
+    ));
+    local_lights.push(spawn_local(
+        world,
+        "Parkour Cyan Accent",
+        Vec3::new(6.0, 4.2, 14.0),
+        Vec3::NEG_Y,
+        LocalLight {
+            color: [0.35, 0.85, 1.0],
+            intensity: 24.0,
+            range: 14.0,
+            is_spot: false,
+            ..Default::default()
+        },
+    ));
+    local_lights.push(spawn_local(
+        world,
+        "Showcase Spotlight",
+        Vec3::new(-4.5, 4.6, 1.5),
+        Vec3::new(0.0, -1.0, -0.15).normalize(),
+        LocalLight {
+            color: [1.0, 0.94, 0.84],
+            intensity: 38.0,
+            range: 14.0,
+            is_spot: true,
+            inner_cone_deg: 22.0,
+            outer_cone_deg: 38.0,
+            enabled: true,
+        },
+    ));
+    local_lights.push(spawn_local(
+        world,
+        "Goal Beacon Light",
+        Vec3::new(0.0, 8.8, 28.0),
+        Vec3::NEG_Y,
+        LocalLight {
+            color: [1.0, 0.86, 0.45],
+            intensity: 32.0,
+            range: 18.0,
+            is_spot: false,
+            ..Default::default()
+        },
+    ));
+
     let inspector_canvas = spawn_inspector_canvas(world, cube);
     // Warm the cached MeshTableSnapshot so the very first frame pays zero vertex copying.
     let _ = world.meshes.snapshot();
@@ -832,5 +905,6 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
         key_light,
         fill_light,
         rim_light,
+        local_lights,
     }
 }

@@ -14,6 +14,10 @@ fn check(name: &str, src: &str) {
 #[test]
 fn wgsl_validates() {
     check("pbr.wgsl", include_str!("../shaders/pbr.wgsl"));
+    check(
+        "light_cull.wgsl",
+        include_str!("../shaders/light_cull.wgsl"),
+    );
     check("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl"));
     check("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl"));
     check(

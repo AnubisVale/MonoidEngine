@@ -165,6 +165,12 @@ impl World {
     pub fn lights_mut(&mut self) -> &mut DirectionalLightStore {
         self.registry.get_as_mut(self.builtins.directional_light)
     }
+    pub fn local_lights(&self) -> &LocalLightStore {
+        self.registry.get_as(self.builtins.local_light)
+    }
+    pub fn local_lights_mut(&mut self) -> &mut LocalLightStore {
+        self.registry.get_as_mut(self.builtins.local_light)
+    }
     #[inline]
     pub fn skyboxes(&self) -> &SkyboxStore {
         self.registry.get_as(self.builtins.skybox)

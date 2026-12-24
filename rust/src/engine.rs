@@ -8,8 +8,8 @@ use crate::inspector::{
 };
 use crate::mesh::{MeshHandle, MeshTableSnapshot};
 use crate::scene::{
-    Camera, CameraSnapshot, DirectionalLight, GlobalIllumination, LightSnapshot, MaterialGpu,
-    PbrMaterial, Skybox, MAX_LIGHTS,
+    Camera, CameraSnapshot, DirectionalLight, GlobalIllumination, LightSnapshot, LocalLight,
+    LocalLightGpu, MaterialGpu, PbrMaterial, Skybox, MAX_LIGHTS, MAX_LOCAL_LIGHTS,
 };
 use crate::scheduler::{BatchPool, Scheduler, TickContext};
 use crate::tap_queue::{tap_queue, Ray, TapConsumer, TapProducer};
@@ -88,6 +88,7 @@ pub struct RenderSnapshot {
     pub gi: GlobalIllumination,
     pub lights: [LightSnapshot; MAX_LIGHTS],
     pub light_count: u32,
+    pub local_lights: Vec<LocalLightGpu>,
     pub ui_instances: Vec<UiInstance>,
     pub ui_hit_targets: Vec<UiHitTarget>,
     pub locomotion_mode: u8,
@@ -113,6 +114,7 @@ impl Default for RenderSnapshot {
             gi: GlobalIllumination::default(),
             lights: [LightSnapshot::default(); MAX_LIGHTS],
             light_count: 0,
+            local_lights: Vec::new(),
             ui_instances: Vec::with_capacity(256),
             ui_hit_targets: Vec::with_capacity(16),
             locomotion_mode: 0,

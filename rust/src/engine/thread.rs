@@ -264,6 +264,37 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
         n += 1;
     }
     slot.light_count = n as u32;
+
+    slot.local_lights.clear();
+    let lls = world.local_lights();
+    for d in 0..lls.len() {
+        if slot.local_lights.len() >= MAX_LOCAL_LIGHTS {
+            break;
+        }
+        if !lls.enabled[d] || lls.intensity[d] <= 0.0 {
+            continue;
+        }
+        let idx = lls.dense_entities[d];
+        let Some(td) = ts.dense_of(Entity {
+            index: idx,
+            generation: 0,
+        }) else {
+            continue;
+        };
+        let wm = ts.world_mat[td];
+        let world_pos = wm.w_axis.truncate();
+        let world_dir = wm.z_axis.truncate().normalize_or_zero();
+        let ll = LocalLight {
+            color: lls.color[d],
+            intensity: lls.intensity[d],
+            range: lls.range[d],
+            is_spot: lls.is_spot[d],
+            inner_cone_deg: lls.inner_cone_deg[d],
+            outer_cone_deg: lls.outer_cone_deg[d],
+            enabled: lls.enabled[d],
+        };
+        slot.local_lights.push(ll.to_gpu(world_pos, world_dir));
+    }
     collect_ui_instances(world, &mut slot.ui_instances, &mut slot.ui_hit_targets);
     slot.tick_hz = hz;
     slot.tick_count = ticks;

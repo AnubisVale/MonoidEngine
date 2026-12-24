@@ -1,5 +1,6 @@
 //! wgpu Core: adapter/device request, samplers, buffers, and all render/compute pipelines.
 
+use super::super::clipmap::{ClipmapScheduler, CLIPMAP_L3_MIPS, CLIPMAP_LEVELS};
 use super::super::uniforms::*;
 use super::mesh_cache::GpuMeshEntry;
 use super::targets::{make_voxel_inject_binds, VoxelInjectBindInputs};
@@ -8,6 +9,7 @@ use crate::engine::InstanceData;
 use crate::font_sdf::generate_sdf_atlas;
 use crate::mesh::MorphVertex as Vertex;
 use crate::render_graph::{build_engine_frame_graph, CompiledGraph, FramePassKey};
+use crate::scene::{LocalLightGpu, MAX_LOCAL_LIGHTS};
 use crate::ui::UiInstance;
 use glam::Mat4;
 
@@ -20,32 +22,38 @@ pub struct Core {
     pub(super) voxel_sampler: wgpu::Sampler,
     // MRT forward pass (fixed offscreen formats)
     pub(super) fwd_layout: wgpu::BindGroupLayout,
-    pub(super) fwd_bind: wgpu::BindGroup,
     pub(super) font_view: wgpu::TextureView,
     pub(super) font_sampler: wgpu::Sampler,
+    pub(super) depth_pipe: wgpu::RenderPipeline,
     pub(super) pbr_pipe: wgpu::RenderPipeline,
     pub(super) sky_pipe: wgpu::RenderPipeline,
     pub(super) ui_pipe: wgpu::RenderPipeline,
+    // 2.5D Tiled Forward+ local light culling
+    pub(super) local_lights_buf: wgpu::Buffer,
+    pub(super) light_cull_layout: wgpu::BindGroupLayout,
+    pub(super) light_cull_pipe: wgpu::ComputePipeline,
     // Hi-Z pyramid
     pub(super) hiz_copy_layout: wgpu::BindGroupLayout,
     pub(super) hiz_copy_pipe: wgpu::ComputePipeline,
     pub(super) hiz_down_layout: wgpu::BindGroupLayout,
     pub(super) hiz_down_pipe: wgpu::ComputePipeline,
-    // 64^3 3D radiance voxel volume (ping-pong for multi-bounce feedback)
-    pub(super) _voxel_tex: [wgpu::Texture; 2],
-    pub(super) voxel_full_views: [wgpu::TextureView; 2],
-    pub(super) voxel_mip_views: [[wgpu::TextureView; VOXEL_MIPS as usize]; 2],
-    pub(super) voxel_counts_buf: wgpu::Buffer,
+    // 4-level POT 32^3 toroidal VX clipmaps (16/32/64/128 m) + single 32^3 staging write target
+    pub(super) clipmap_tex: [wgpu::Texture; CLIPMAP_LEVELS],
+    pub(super) clipmap_views: [wgpu::TextureView; CLIPMAP_LEVELS],
+    pub(super) _clipmap_l3_mip_views: Vec<wgpu::TextureView>,
+    pub(super) voxel_staging_tex: wgpu::Texture,
+    pub(super) voxel_staging_view: wgpu::TextureView,
+    pub(super) voxel_counts_bufs: [wgpu::Buffer; CLIPMAP_LEVELS],
     pub(super) voxel_meshes_buf: wgpu::Buffer,
     pub(super) voxel_meshes_cap: usize,
     pub(super) voxel_quads_buf: wgpu::Buffer,
     pub(super) voxel_quads_cap: usize,
     pub(super) voxel_inject_layout: wgpu::BindGroupLayout,
     pub(super) voxel_inject_pipe: wgpu::ComputePipeline,
-    pub(super) voxel_inject_binds: [wgpu::BindGroup; 2],
+    pub(super) voxel_inject_binds: [wgpu::BindGroup; CLIPMAP_LEVELS],
     pub(super) voxel_mip_pipe: wgpu::ComputePipeline,
-    pub(super) voxel_mip_binds: [[wgpu::BindGroup; (VOXEL_MIPS - 1) as usize]; 2],
-    pub(super) voxel_ping: usize,
+    pub(super) voxel_mip_binds: [wgpu::BindGroup; (CLIPMAP_L3_MIPS - 1) as usize],
+    pub(super) clipmap_sched: ClipmapScheduler,
     // Half-res 4-part GI resolve
     pub(super) gi_resolve_layout: wgpu::BindGroupLayout,
     pub(super) gi_resolve_pipe: wgpu::ComputePipeline,
@@ -183,6 +191,12 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let local_lights_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("local_lights storage buffer"),
+            size: (MAX_LOCAL_LIGHTS * std::mem::size_of::<LocalLightGpu>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let fwd_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fwd_bgl"),
             entries: &[
@@ -190,28 +204,8 @@ impl Renderer {
                 bgl_tex2d(1, wgpu::ShaderStages::FRAGMENT, true),
                 bgl_sampler(2, wgpu::ShaderStages::FRAGMENT),
                 bgl_storage_ro(3, wgpu::ShaderStages::VERTEX_FRAGMENT),
-            ],
-        });
-        let fwd_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("fwd_bg"),
-            layout: &fwd_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: ubuf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&font_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&font_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: instances.as_entire_binding(),
-                },
+                bgl_storage_ro(4, wgpu::ShaderStages::FRAGMENT),
+                bgl_storage_ro(5, wgpu::ShaderStages::FRAGMENT),
             ],
         });
         let pbr_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -273,6 +267,33 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &vattrs,
         };
+        let depth_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("depth_prepass"),
+            layout: Some(&fwd_pl),
+            vertex: wgpu::VertexState {
+                module: &pbr_shader,
+                entry_point: Some("vs_depth"),
+                compilation_options: Default::default(),
+                buffers: &[vbl.clone()],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview: None,
+            cache: None,
+        });
         let pbr_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("pbr_mrt"),
             layout: Some(&fwd_pl),
@@ -290,8 +311,8 @@ impl Renderer {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -413,22 +434,47 @@ impl Renderer {
             ],
         );
 
-        // ---- 3. 3D Radiance Voxel Volume (64^3 Rgba16Float ping-pong) ----
-        let (vt0, vf0, vm0) = make_voxel_tex(&device, "voxel_a");
-        let (vt1, vf1, vm1) = make_voxel_tex(&device, "voxel_b");
-        let voxel_tex = [vt0, vt1];
-        let voxel_full_views = [vf0, vf1];
-        let voxel_mip_views = [vm0, vm1];
+        // ---- 2b. 2.5D Tiled Forward+ light culling compute pipeline ----
+        let light_cull_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("light_cull.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../../shaders/light_cull.wgsl").into(),
+            ),
+        });
+        let (light_cull_layout, light_cull_pipe) = create_compute_pass(
+            &device,
+            "light_cull_bgl",
+            &light_cull_shader,
+            "cs_light_cull",
+            &[
+                bgl_uniform(0, wgpu::ShaderStages::COMPUTE),
+                bgl_tex2d(1, wgpu::ShaderStages::COMPUTE, false),
+                bgl_storage_ro(2, wgpu::ShaderStages::COMPUTE),
+                bgl_storage_rw(3, wgpu::ShaderStages::COMPUTE),
+            ],
+        );
 
-        let voxel_counts_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("voxel_counts"),
-            contents: bytemuck::bytes_of(&VoxelCounts {
-                mesh_count: 0,
-                quad_count: 0,
-                pad0: 0,
-                pad1: 0,
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        // ---- 3. 4-Level POT Toroidal VX Clipmaps (32^3 Rgba16Float, L3 has 4 coarse mips) ----
+        let (c0, v0, _) = make_clipmap_tex(&device, "clipmap_l0", 1);
+        let (c1, v1, _) = make_clipmap_tex(&device, "clipmap_l1", 1);
+        let (c2, v2, _) = make_clipmap_tex(&device, "clipmap_l2", 1);
+        let (c3, v3, l3_mips) = make_clipmap_tex(&device, "clipmap_l3", CLIPMAP_L3_MIPS);
+        let clipmap_tex = [c0, c1, c2, c3];
+        let clipmap_views = [v0, v1, v2, v3];
+        let (voxel_staging_tex, voxel_staging_view) =
+            make_voxel_staging_tex(&device, "voxel_staging_mip0");
+
+        let voxel_counts_bufs = std::array::from_fn(|lvl| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("voxel_counts"),
+                contents: bytemuck::bytes_of(&VoxelCounts {
+                    mesh_count: 0,
+                    quad_count: 0,
+                    level: lvl as u32,
+                    pad1: 0,
+                }),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            })
         });
         let voxel_meshes_cap = 64usize;
         let voxel_meshes_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -467,12 +513,12 @@ impl Renderer {
             device: &device,
             layout: &voxel_inject_layout,
             ubuf: &ubuf,
-            counts: &voxel_counts_buf,
+            counts: &voxel_counts_bufs,
             meshes: &voxel_meshes_buf,
             quads: &voxel_quads_buf,
-            voxel_full_views: &voxel_full_views,
-            voxel_mip_views: &voxel_mip_views,
-            linear_sampler: &voxel_sampler,
+            clipmap_views: &clipmap_views,
+            staging_view: &voxel_staging_view,
+            voxel_sampler: &voxel_sampler,
         });
         let (voxel_mip_layout, voxel_mip_pipe) = create_compute_pass(
             &device,
@@ -484,24 +530,20 @@ impl Renderer {
                 bgl_storage_tex(1, wgpu::TextureViewDimension::D3, HDR),
             ],
         );
-        let voxel_mip_binds = std::array::from_fn(|ping| {
-            std::array::from_fn(|m| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("voxel_mip_bg"),
-                    layout: &voxel_mip_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&voxel_mip_views[ping][m]),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(
-                                &voxel_mip_views[ping][m + 1],
-                            ),
-                        },
-                    ],
-                })
+        let voxel_mip_binds = std::array::from_fn(|m| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("voxel_l3_mip_bg"),
+                layout: &voxel_mip_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&l3_mips[m]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&l3_mips[m + 1]),
+                    },
+                ],
             })
         });
 
@@ -529,6 +571,9 @@ impl Renderer {
                 bgl_storage_tex(8, wgpu::TextureViewDimension::D2, HDR),
                 bgl_storage_tex(9, wgpu::TextureViewDimension::D2, HDR),
                 bgl_sampler(10, wgpu::ShaderStages::COMPUTE),
+                bgl_tex3d(11, wgpu::ShaderStages::COMPUTE, true),
+                bgl_tex3d(12, wgpu::ShaderStages::COMPUTE, true),
+                bgl_tex3d(13, wgpu::ShaderStages::COMPUTE, true),
             ],
         );
 
@@ -597,20 +642,25 @@ impl Renderer {
             linear_sampler,
             voxel_sampler,
             fwd_layout,
-            fwd_bind,
             font_view,
             font_sampler,
+            depth_pipe,
             pbr_pipe,
             sky_pipe,
             ui_pipe,
+            local_lights_buf,
+            light_cull_layout,
+            light_cull_pipe,
             hiz_copy_layout,
             hiz_copy_pipe,
             hiz_down_layout,
             hiz_down_pipe,
-            _voxel_tex: voxel_tex,
-            voxel_full_views,
-            voxel_mip_views,
-            voxel_counts_buf,
+            clipmap_tex,
+            clipmap_views,
+            _clipmap_l3_mip_views: l3_mips,
+            voxel_staging_tex,
+            voxel_staging_view,
+            voxel_counts_bufs,
             voxel_meshes_buf,
             voxel_meshes_cap,
             voxel_quads_buf,
@@ -620,7 +670,7 @@ impl Renderer {
             voxel_inject_binds,
             voxel_mip_pipe,
             voxel_mip_binds,
-            voxel_ping: 0,
+            clipmap_sched: ClipmapScheduler::default(),
             gi_resolve_layout,
             gi_resolve_pipe,
             composite_layout,

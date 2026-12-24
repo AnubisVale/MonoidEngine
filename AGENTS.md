@@ -99,12 +99,18 @@ When in doubt, update `AGENTS.md`. An outdated handbook is treated as a bug.
 | `ecs/world.rs` | `World`: entity pool, registry, presence masks, `BuiltinIds`, `World::meshes: MeshAssets`, lifecycle, insert/remove helpers |
 | `ecs/world/accessors.rs` | Built-in O(1) `World` store accessors backed by cached `BuiltinIds` |
 | `ecs/world/tests.rs` | `World` unit tests |
-| `ecs/stores.rs` | Built-in core stores (`Transform`, `Spinner`, `Button`, `UserInput`, `CharacterController`, `MeshRenderer`, …) |
+| `ecs/stores.rs` | Built-in core stores (`Transform`, `Spinner`, `Button`) and re-exports |
+| `ecs/stores/character.rs` | `UserInput`, `CharacterController` stores and locomotion systems |
+| `ecs/stores/mesh_renderer.rs` | `MeshRenderer` store and `RenderableStore` alias |
 | `ecs/hierarchy.rs` | Bidirectional intrusive SoA `Parenting` hierarchy |
 | `ecs/macros.rs` | `define_soa_store!`, `define_packed_store!`, `impl_erased_store!` |
 | `ecs/reflect.rs` | `FieldKind`, `FieldValue`, field schema types |
 | `scheduler.rs` | Parallel DAG system scheduler (`SystemId`, incl. `SystemId::Custom`), `BatchPool`, temp write buffers |
-| `scene.rs` | `PbrMaterial`, `DirectionalLight`, `Skybox`, `Camera`, `GlobalIllumination` |
+| `scene.rs` | Scene components root and re-exports |
+| `scene/material.rs` | `PbrMaterial`, `MAT_FIELDS`, `PbrMaterialStore`, `MaterialGpu`, color helpers |
+| `scene/lighting.rs` | `DirectionalLight`, `LocalLight` (point/spot), `LocalLightGpu`, `MAX_LOCAL_LIGHTS` (128) |
+| `scene/environment.rs` | `Skybox`, `Camera`, `CameraSnapshot`, `player_scale_from_transform` |
+| `scene/gi.rs` | `GlobalIllumination` (21 ECS fields incl. `clip_rr`) and `GlobalIlluminationStore` |
 | `mesh/mod.rs` | Procedural mesh engine root and re-exports |
 | `mesh/handle.rs` | Generational `MeshHandle { index, generation }` |
 | `mesh/assets.rs` | `MeshAssets` slotmap, `BuiltinMeshes`, `MeshTableSnapshot` |
@@ -282,10 +288,26 @@ components and remain editable in the Inspector.** No hidden renderer-only knobs
 - **No fake unlit shortcuts**, no physically implausible screen-space or stencil hacks, no constant-color
   overrides to fake lighting.
 
-### PBR BSDF (`pbr.wgsl`)
-Multi-scattering GGX, height-correlated isotropic/anisotropic GGX, Frostbite rough diffuse,
-`KHR_materials_specular`, clearcoat, sheen, thin-film iridescence, subsurface, and HDR emission.
-All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
+### PBR BSDF & 2.5D Tiled Forward+ (`pbr.wgsl`, `light_cull.wgsl`)
+- **Multi-layer BSDF:** Multi-scattering GGX, height-correlated isotropic/anisotropic GGX, Frostbite
+  rough diffuse, `KHR_materials_specular`, clearcoat, sheen, thin-film iridescence, subsurface, and
+  HDR emission. All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
+- **2.5D Tiled Forward+ (`light_cull.wgsl` + `pbr.wgsl`):**
+  - Preceded by an opaque depth-only prepass (`DepthPrepass`, `vs_depth`) and Hi-Z build
+    (`HiZPyramidPass`) so `pbr.wgsl` runs with Early-Z (`CompareFunction::LessEqual`,
+    `depth_write_enabled: false`).
+  - `LightCullPass` dispatches `16×16` screen-space tiles reading Hi-Z depth, computing each tile's
+    `[min_z, max_z]` and a **32-bit `u32` depth bitmask** (eliminating foreground/background depth
+    discontinuity false positives), and writing a **fixed 128-light bitmask (`array<u32, 4>`)** per
+    tile with zero global atomics and zero overflow.
+  - `pbr.wgsl` evaluates only set bits via `countTrailingZeros` through the full multi-layer BSDF
+    with physical inverse-square attenuation + smooth Frostbite range windowing and optional spot
+    cone falloff (`LocalLight` ECS component, 9 reflected Inspector fields).
+  - **Sun-only shadow separation:** `pbr.wgsl` tracks dominant directional light 0 (`sun`)
+    separately from fill/rim directional lights, local point/spot lights, sheen IBL, and emission
+    (`unshadowed`), packing `shadowable = sun_lum / (sun_lum + unshadowed_lum)` into
+    `g_coat_ior.a` so `gi_composite.wgsl` never erroneously darkens local lights inside
+    sun-shadowed regions.
 
 ### Hybrid GI (four scale-aware paths: SSGI, SSR, VXGI, VXR) & Voxel Sun Shadowing
 - **SSGI** (high-frequency screen-space diffuse): 32-bit visibility-bitmask GTGI (`GTAO_SLICES = 3`,
@@ -293,8 +315,10 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
   mobile L1/L2 cache efficiency) over `ssgi_rad = max(gtao_rad * 12, 5.0 * gi_scale)` (clamped to
   22% screen height), paired with tight contact GTAO + bent normals within `gtao_rad`.
 - **VXGI** (low-frequency global diffuse): single-bounce 5-cone diffuse voxel cone tracing (10 steps,
-  `step_mult = 0.65`) over the 64³ radiance volume with smooth 10% volume-boundary fade (`voxel_edge_fade`),
-  Beer-Lambert step correction, and opacity-conservative occlusion -> `Skybox` IBL fallback.
+  `step_mult = 0.65`) over **4 nested POT `32×32×32` `Rgba16Float` toroidal clipmaps** (`16 / 32 / 64 / 128 m`:
+  `0.5 / 1.0 / 2.0 / 4.0 m` voxels, plus 4 coarse mips `32→16→8→4` on L3) with continuous level selection
+  (`log2(cone_diameter / v0)`), smooth 15% overlap border promotion (`L0 → L1 → L2 → L3 → Skybox IBL`),
+  Beer-Lambert step correction, and opacity-conservative occlusion.
 - **SSR** (high-frequency screen-space specular): mobile-optimized 20-step adaptive-stride Hi-Z ray march
   + 4-step binary refinement, roughness-gated at default `ssr_max_roughness = 0.45`, grazing- &
   pixel-footprint-aware `normal_bias`, `px_travel >= 4.0`, and strict front-face validation
@@ -307,9 +331,10 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
     their extra geometry passes, memory bandwidth, and cascade/bias complexity on mobile Vulkan. All
     direct-light shadowing MUST use **world-locked toroidal VX shadows** paired with **Screen-Space
     Contact/Detail Shadows (SSCS)** inside `gi_resolve.wgsl`.
-  - **VX shadows (`trace_sun_visibility`):** 10-step occupancy-only voxel transmittance ray toward
-    `lights_dir[0]` starting at `P + N * (voxel_size * 1.5) + L0 * (voxel_size * 0.75)` for soft
-    mid/long-range and off-screen occlusion (rooms, roofs, parkour overhangs, Cornell Box enclosure).
+  - **VX shadows (`trace_sun_visibility`):** 12-step occupancy-only 4-level clipmap transmittance ray
+    toward `lights_dir[0]` (reaching `L3_extent * 0.5` = ~64 m at default scale) starting at
+    `P + N * (voxel_size * 1.5) + L0 * (voxel_size * 0.75)` for soft mid/long-range and off-screen
+    occlusion across L0..L3.
   - **SSCS (`trace_contact_shadow`):** 8-step IGN-jittered, scale-aware (`0.001×..1000×`) screen-space
     depth march over `contact_shadow_length * gi_scale` (default `0.75 m`, clamped to 15% screen height
     for L1/L2 cache locality) with adaptive mip-0/1 Hi-Z reads, pixel-footprint-aware normal bias
@@ -332,21 +357,23 @@ All `PbrMaterial` fields are per-entity ECS data edited in the Inspector.
   `GlobalIllumination::gi_scale` (clamped to `[1e-3, 1e3]`), and passed in `gi_params4.z`.
 - `near` and `far` scale with `gi_scale` so the `far / near` 32-bit depth precision ratio stays constant
   across all scales (`linearize_depth` and bilateral upsampling use a `1e-5` floor).
-- **VXGI & VXR (World-Locked Toroidal Voxel Grid & Mip Pyramid):** scale `voxel_world_extent` (default
-  `28.0 m`, range `2.0..128.0 m`) by `gi_scale` and bias the active 64³ window `[origin_cell, origin_cell + 64)`
-  forward by `+0.22 * eff_extent` along camera forward (`compute_voxel_origin_cell` /
-  `compute_snapped_voxel_center`, sliding smoothly in 1-voxel increments). Every mip-0 texel `tid` maps
-  bijectively to its world cell `wc = origin_cell + ((tid - origin_cell) & 63)`, and every mip level
-  `m ∈ 0..5` maps `(wc >> m) & ((64 >> m) - 1)` so **all 6 mip levels stay 100% phase-invariant as the
-  player walks or rotates (zero ~1 m lighting pops)**. Sampling uses a dedicated `AddressMode::Repeat`
-  3D sampler (`s_voxel`, binding 10 in `gi_resolve.wgsl`) at `tor_uvw = pos / eff_extent`, guarded by a
-  smooth 12% active-window border fade and `max_safe_mip` LOD clamp to prevent wrap-seam bleed.
+- **VXGI & VXR (4-Level POT World-Locked Toroidal Clipmaps):** scale L0 base `voxel_world_extent`
+  (default `16.0 m`, range `2.0..128.0 m`) by `gi_scale` to form exact `2×` POT clipmaps
+  `L0..L3 = 16 / 32 / 64 / 128 m` (`0.5 / 1.0 / 2.0 / 4.0 m` voxels per `32³` grid, ~1.3 MB total
+  including L3 coarse mips `32→16→8→4` and a single `32³` staging target). Each level snaps its own
+  toroidal window `[origin_cell, origin_cell + 32)` with `+0.22 * extent_L` forward bias, mapping
+  `wc = origin_cell + ((tid - origin_cell) & 31)` so every level is 100% world-locked with zero
+  popping. `ClipmapScheduler` updates **L0 every frame** and **round-robins L1 / L2 / L3** (1 outer
+  level/frame; full 4-level refresh on startup, reset, teleport, or `gi_scale` jump) and passes each
+  level's actually-voxelized `(center, extent)` in `Uniforms::clipmap_centers[4]`. Sampling uses a
+  dedicated `AddressMode::Repeat` 3D sampler (`s_voxel`, binding 10 in `gi_resolve.wgsl`) across
+  `t_voxel_l0..l3` (bindings 6, 11, 12, 13).
 - **SSGI, SSR & SSCS** scale world-space radii/lengths/thicknesses by `gi_scale` AND floor normal biases
   and thicknesses against the local world-space pixel footprint `pixel_world = 2 * view_z * tan(fov_y / 2) / screen_h`.
-- All 20 `GlobalIllumination` fields (including `vox_extent` default `28.0`, `gtgi_int` default `1.5`,
-  `ssr_max_r` default `0.45`, `scale_aware` default `true`, `gi_scale` default `1.0`, and SSCS
-  controls `contact_str` default `1.0`, `contact_len` default `0.75`, `contact_thick` default `0.08`)
-  are ECS-reflected in the Inspector.
+- All 21 `GlobalIllumination` fields (including `vox_extent` L0 base default `16.0`, `clip_rr` default
+  `true`, `gtgi_int` default `1.5`, `ssr_max_r` default `0.45`, `scale_aware` default `true`,
+  `gi_scale` default `1.0`, and SSCS controls `contact_str` default `1.0`, `contact_len` default
+  `0.75`, `contact_thick` default `0.08`) are ECS-reflected in the Inspector.
 - **Mobile Vulkan 60 FPS budgets (Samsung Xclipse-class GPUs):**
   - Keep `gi_resolve.wgsl` at half resolution with Hi-Z mip-aware SSGI taps (never wide-radius mip-0
     random reads across >25% screen height, which thrash mobile L1/L2 caches).

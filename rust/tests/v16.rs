@@ -264,5 +264,5 @@ fn v16_all_five_wgsl_shaders_and_14_entry_points_validate_with_naga() {
         v.validate(&m).unwrap_or_else(|e| panic!("{name}: {:?}", e));
         total_entries += m.entry_points.len();
     }
-    assert_eq!(total_entries, 14);
+    assert_eq!(total_entries, 15);
 }

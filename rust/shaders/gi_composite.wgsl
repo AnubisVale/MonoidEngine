@@ -28,6 +28,8 @@ struct Uniforms {
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
     gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
     gi_params5: vec4<f32>,     // x = contact_shadow_strength, y = contact_shadow_length (scaled), z = contact_shadow_thickness (scaled), w = unused
+    clipmap_centers: array<vec4<f32>, 4>, // per-level (xyz = snapped world center, w = world extent)
+    tile_params: vec4<f32>,    // x = tiles_x, y = tiles_y, z = local_light_count, w = tile_size (16)
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;

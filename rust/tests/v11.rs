@@ -31,8 +31,8 @@ fn gi_entity_spawned_named_with_efficient_defaults_and_in_hierarchy() {
     assert_eq!(g, GlobalIllumination::default());
     assert!(g.enabled);
     // Default extent 28.0 over 64^3 -> voxel_size = 0.4375; ssr_max_roughness = 0.45 for mobile 60 FPS
-    let voxel_size = g.voxel_world_extent / 64.0;
-    assert!(close(voxel_size, 0.4375));
+    let voxel_size = g.voxel_world_extent / 32.0;
+    assert!(close(voxel_size, 0.5));
     assert!(g.gtao_radius > 0.2 && g.gtao_radius < 0.6);
     assert!(close(g.ssr_max_roughness, 0.45));
     let roots = build_visible_hierarchy(&w);

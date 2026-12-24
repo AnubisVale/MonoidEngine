@@ -40,8 +40,8 @@ fn contact_shadow_fields_exposed_in_ecs_inspector_with_defaults_and_clamps() {
         .iter()
         .find(|c| c.component == gi_id)
         .expect("GI reflected");
-    assert_eq!(GI_FIELDS.len(), 20);
-    assert_eq!(gi_comp.fields.len(), 20);
+    assert_eq!(GI_FIELDS.len(), 21);
+    assert_eq!(gi_comp.fields.len(), 21);
     assert_eq!(gi_comp.fields[17].name, "contact_str");
     assert_eq!(gi_comp.fields[18].name, "contact_len");
     assert_eq!(gi_comp.fields[19].name, "contact_thick");

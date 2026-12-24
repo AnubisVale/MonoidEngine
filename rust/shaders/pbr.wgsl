@@ -32,6 +32,8 @@ struct Uniforms {
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
     gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
     gi_params5: vec4<f32>,     // x = contact_shadow_strength, y = contact_shadow_length (scaled), z = contact_shadow_thickness (scaled), w = unused
+    clipmap_centers: array<vec4<f32>, 4>, // per-level (xyz = snapped world center, w = world extent)
+    tile_params: vec4<f32>,    // x = tiles_x, y = tiles_y, z = local_light_count, w = tile_size (16)
 };
 
 struct MaterialGpu {
@@ -57,7 +59,16 @@ struct InstanceGpu {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var t_font: texture_2d<f32>;
 @group(0) @binding(2) var s_font: sampler;
+struct LocalLightGpu {
+    pos_range: vec4<f32>,   // xyz = world position, w = range (meters)
+    color_int: vec4<f32>,   // rgb = linear color, w = intensity
+    dir_inner: vec4<f32>,   // xyz = spot forward dir, w = cos(inner_cone)
+    spot_outer: vec4<f32>,  // x = is_spot (0 or 1), y = cos(outer_cone), zw = reserved
+};
+
 @group(0) @binding(3) var<storage, read> instances: array<InstanceGpu>;
+@group(0) @binding(4) var<storage, read> local_lights: array<LocalLightGpu>;
+@group(0) @binding(5) var<storage, read> tile_masks: array<u32>;
 
 const PI: f32 = 3.14159265359;
 const UI_IOR: f32 = 1.5;
@@ -109,6 +120,25 @@ fn vs_main(
     o.uv = uv;
     o.inst_idx = inst_idx;
     return o;
+}
+
+@vertex
+fn vs_depth(
+    @builtin(instance_index) inst_idx: u32,
+    @location(0) pos_a: vec3<f32>,
+    @location(1) normal_a: vec3<f32>,
+    @location(2) tangent_a: vec4<f32>,
+    @location(3) pos_b: vec3<f32>,
+    @location(4) normal_b: vec3<f32>,
+    @location(5) tangent_b: vec4<f32>,
+    @location(6) uv: vec2<f32>,
+) -> @builtin(position) vec4<f32> {
+    let inst = instances[inst_idx];
+    let m = clamp(inst.morph_pad.x, 0.0, 1.0);
+    let pos = mix(pos_a, pos_b, m);
+    let model = mat4x4<f32>(inst.m0, inst.m1, inst.m2, inst.m3);
+    let wp = model * vec4<f32>(pos, 1.0);
+    return u.view_proj * wp;
 }
 
 fn softbox(d: vec3<f32>, c: vec3<f32>, sharp: f32, blur: f32) -> f32 {
@@ -303,14 +333,128 @@ fn build_tangent_frame(N: vec3<f32>, T_hint: vec3<f32>, rot_rad: f32) -> mat2x3<
     return mat2x3<f32>(T_rot, B_rot);
 }
 
-// Full Real-Time Multi-Layer Direct BSDF from active DirectionalLight entities.
+struct DirectLightingOut {
+    sun: vec3<f32>,
+    unshadowed: vec3<f32>,
+};
+
+struct BsdfPrecomp {
+    albedo: vec3<f32>,
+    metallic: f32,
+    rough: f32,
+    a: f32,
+    F0: vec3<f32>,
+    F90: vec3<f32>,
+    energy_comp: vec3<f32>,
+    NoV: f32,
+    use_aniso: bool,
+    at: f32,
+    ab_aniso: f32,
+    T: vec3<f32>,
+    B: vec3<f32>,
+    ToV: f32,
+    BoV: f32,
+    irid: f32,
+    irid_ior: f32,
+    irid_nm: f32,
+    sheen_col: vec3<f32>,
+    sheen_rough: f32,
+    sheen_max: f32,
+    ev_sheen: f32,
+    cc: f32,
+    cc_rough: f32,
+    f0_coat: f32,
+    sss_col: vec3<f32>,
+    sss: f32,
+};
+
+fn eval_single_light(N: vec3<f32>, V: vec3<f32>, Lk: vec3<f32>, light_col: vec3<f32>, p: BsdfPrecomp) -> vec3<f32> {
+    let raw_NoL = dot(N, Lk);
+    let NoL = clamp(raw_NoL, 0.0, 1.0);
+
+    // Subsurface wrap diffuse + view-aligned back-lit transmission (active even across terminator)
+    var sss_contrib = vec3<f32>(0.0);
+    if (p.sss > 0.001 && p.metallic < 0.999) {
+        let wrap = 0.5 * p.sss;
+        let NoL_wrap = max(0.0, (raw_NoL + wrap) / ((1.0 + wrap) * (1.0 + wrap)));
+        let back_dir = -normalize(Lk + N * 0.35);
+        let back_lobe = pow(clamp(dot(V, back_dir), 0.0, 1.0), 3.0) * p.sss * 0.35;
+        sss_contrib = p.sss_col * p.albedo * (1.0 - p.metallic) * (NoL_wrap * p.sss / PI + back_lobe) * light_col;
+    }
+
+    if (NoL <= 0.0) {
+        return sss_contrib;
+    }
+
+    let H = normalize(V + Lk);
+    let NoH = clamp(dot(N, H), 0.0, 1.0);
+    let VoH = clamp(dot(V, H), 0.0, 1.0);
+    let LoH = VoH;
+
+    var D = 0.0;
+    var Vis = 0.0;
+    if (p.use_aniso) {
+        let ToH = dot(p.T, H);
+        let BoH = dot(p.B, H);
+        let ToL = dot(p.T, Lk);
+        let BoL = dot(p.B, Lk);
+        D = D_GGX_Anisotropic(ToH, BoH, NoH, p.at, p.ab_aniso);
+        Vis = V_SmithGGXCorrelated_Anisotropic(p.at, p.ab_aniso, p.ToV, p.BoV, ToL, BoL, p.NoV, NoL);
+    } else {
+        D = D_GGX(NoH, p.a);
+        Vis = V_SmithGGXCorrelated(p.NoV, NoL, p.a);
+    }
+
+    let F_base = F_Schlick3_F90(p.F0, p.F90, VoH);
+    var F = F_base;
+    if (p.irid > 0.001) {
+        let F_irid = eval_iridescence(1.0, p.irid_ior, VoH, p.irid_nm, p.F0);
+        F = mix(F_base, F_irid, p.irid);
+    }
+
+    let spec = D * Vis * F * p.energy_comp;
+    let diff_brdf = Fd_Frostbite(p.NoV, NoL, LoH, p.rough);
+    let diff = p.albedo * (1.0 - p.metallic) * (1.0 - p.sss * 0.5) * diff_brdf * (vec3<f32>(1.0) - F);
+
+    var c = (diff + spec) * light_col * NoL + sss_contrib;
+
+    // Microfiber Sheen Layer (Estevez & Kulla 2017) with energy-conserving base attenuation
+    if (p.sheen_max > 0.001) {
+        let el_sheen = E_sheen(NoL, p.sheen_rough);
+        let sheen_scale = max(0.0, 1.0 - p.sheen_max * max(p.ev_sheen, el_sheen));
+        let sheen_spec = p.sheen_col * D_Charlie(p.sheen_rough, NoH) * V_Neubelt(p.NoV, NoL);
+        c = c * sheen_scale + sheen_spec * light_col * NoL;
+    }
+
+    // Physical Clearcoat Layer (Kelemen visibility + physical clearcoat_ior)
+    if (p.cc > 0.001) {
+        let acc = p.cc_rough * p.cc_rough;
+        let Dc = D_GGX(NoH, acc);
+        let Vc = V_Kelemen(LoH);
+        let Fc = F_Schlick1_F90(p.f0_coat, 1.0, VoH);
+        let coat = p.cc * Fc;
+        c = c * (1.0 - coat) + vec3<f32>(Dc * Vc * coat) * light_col * NoL;
+    }
+
+    return c;
+}
+
+// Full Real-Time Multi-Layer Direct BSDF from DirectionalLight + 2.5D Tiled Forward+ LocalLight entities.
 // Indirect diffuse + specular GI are evaluated in the 4-part GI pass (no double-counting).
-fn eval_direct_bsdf(N: vec3<f32>, T_hint: vec3<f32>, V: vec3<f32>, mat: MaterialGpu) -> vec3<f32> {
-    let albedo = mat.base_color.rgb;
-    let metallic = clamp(mat.base_color.w, 0.0, 1.0);
-    let rough = clamp(mat.params.x, 0.04, 1.0);
-    let cc = clamp(mat.params.y, 0.0, 1.0);
-    let cc_rough = clamp(mat.params.z, 0.04, 1.0);
+fn eval_direct_bsdf(
+    N: vec3<f32>,
+    T_hint: vec3<f32>,
+    V: vec3<f32>,
+    world_pos: vec3<f32>,
+    clip_xy: vec2<f32>,
+    mat: MaterialGpu,
+) -> DirectLightingOut {
+    var p: BsdfPrecomp;
+    p.albedo = mat.base_color.rgb;
+    p.metallic = clamp(mat.base_color.w, 0.0, 1.0);
+    p.rough = clamp(mat.params.x, 0.04, 1.0);
+    p.cc = clamp(mat.params.y, 0.0, 1.0);
+    p.cc_rough = clamp(mat.params.z, 0.04, 1.0);
     let ior = clamp(mat.params.w, 1.0, 2.5);
     let cc_ior = clamp(mat.emissive.w, 1.0, 2.5);
 
@@ -318,142 +462,131 @@ fn eval_direct_bsdf(N: vec3<f32>, T_hint: vec3<f32>, V: vec3<f32>, mat: Material
     let spec_weight = clamp(mat.specular.w, 0.0, 2.0);
     let aniso = clamp(mat.aniso_irid.x, -1.0, 1.0);
     let aniso_rot = mat.aniso_irid.y;
-    let irid = clamp(mat.aniso_irid.z, 0.0, 1.0);
-    let irid_ior = clamp(mat.aniso_irid.w, 1.0, 2.5);
-    let irid_nm = clamp(mat.extra.x, 100.0, 1200.0);
+    p.irid = clamp(mat.aniso_irid.z, 0.0, 1.0);
+    p.irid_ior = clamp(mat.aniso_irid.w, 1.0, 2.5);
+    p.irid_nm = clamp(mat.extra.x, 100.0, 1200.0);
 
-    let sheen_col = clamp(mat.sheen.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let sheen_rough = clamp(mat.sheen.w, 0.04, 1.0);
-    let sheen_max = max(sheen_col.r, max(sheen_col.g, sheen_col.b));
+    p.sheen_col = clamp(mat.sheen.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    p.sheen_rough = clamp(mat.sheen.w, 0.04, 1.0);
+    p.sheen_max = max(p.sheen_col.r, max(p.sheen_col.g, p.sheen_col.b));
 
-    let sss_col = clamp(mat.subsurface.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let sss = clamp(mat.subsurface.w, 0.0, 1.0);
+    p.sss_col = clamp(mat.subsurface.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    p.sss = clamp(mat.subsurface.w, 0.0, 1.0);
 
     // Dielectric specular control (KHR_materials_specular)
     let fd = (ior - 1.0) / (ior + 1.0);
     let f0_ior = fd * fd;
     let f0_dielectric = min(vec3<f32>(f0_ior) * spec_tint, vec3<f32>(1.0)) * spec_weight;
-    let F0 = mix(f0_dielectric, albedo, metallic);
-    let F90 = mix(vec3<f32>(clamp(spec_weight, 0.0, 1.0)), vec3<f32>(1.0), metallic);
+    p.F0 = mix(f0_dielectric, p.albedo, p.metallic);
+    p.F90 = mix(vec3<f32>(clamp(spec_weight, 0.0, 1.0)), vec3<f32>(1.0), p.metallic);
 
-    var f0_coat = 0.04;
-    if (cc > 0.001) {
+    p.f0_coat = 0.04;
+    if (p.cc > 0.001) {
         let fdc = (cc_ior - 1.0) / (cc_ior + 1.0);
-        f0_coat = fdc * fdc;
+        p.f0_coat = fdc * fdc;
     }
 
-    let NoV = clamp(dot(N, V), 1e-4, 1.0);
-    let a = rough * rough;
-    let use_aniso = abs(aniso) >= 1e-3;
-    var at = a;
-    var ab_aniso = a;
-    var T = vec3<f32>(1.0, 0.0, 0.0);
-    var B = vec3<f32>(0.0, 1.0, 0.0);
-    var ToV = 0.0;
-    var BoV = 0.0;
-    if (use_aniso) {
-        at = max(a * (1.0 + aniso), 0.001);
-        ab_aniso = max(a * (1.0 - aniso), 0.001);
+    p.NoV = clamp(dot(N, V), 1e-4, 1.0);
+    p.a = p.rough * p.rough;
+    p.use_aniso = abs(aniso) >= 1e-3;
+    p.at = p.a;
+    p.ab_aniso = p.a;
+    p.T = vec3<f32>(1.0, 0.0, 0.0);
+    p.B = vec3<f32>(0.0, 1.0, 0.0);
+    p.ToV = 0.0;
+    p.BoV = 0.0;
+    if (p.use_aniso) {
+        p.at = max(p.a * (1.0 + aniso), 0.001);
+        p.ab_aniso = max(p.a * (1.0 - aniso), 0.001);
         let tb = build_tangent_frame(N, T_hint, aniso_rot);
-        T = tb[0];
-        B = tb[1];
-        ToV = dot(T, V);
-        BoV = dot(B, V);
+        p.T = tb[0];
+        p.B = tb[1];
+        p.ToV = dot(p.T, V);
+        p.BoV = dot(p.B, V);
     }
 
     // Multi-scattering microfacet energy compensation (Turquin 2019)
-    let brdf_ab = env_brdf_ab(rough, NoV);
+    let brdf_ab = env_brdf_ab(p.rough, p.NoV);
     let ess = max(brdf_ab.x + brdf_ab.y, 1e-4);
-    let energy_comp = vec3<f32>(1.0) + F0 * (1.0 / ess - 1.0);
+    p.energy_comp = vec3<f32>(1.0) + p.F0 * (1.0 / ess - 1.0);
 
-    var ev_sheen = 0.0;
-    if (sheen_max > 0.001) {
-        ev_sheen = E_sheen(NoV, sheen_rough);
+    p.ev_sheen = 0.0;
+    if (p.sheen_max > 0.001) {
+        p.ev_sheen = E_sheen(p.NoV, p.sheen_rough);
     }
 
-    var direct = vec3<f32>(0.0);
+    var sun_direct = vec3<f32>(0.0);
+    var unshadowed_direct = vec3<f32>(0.0);
+
+    // 1. Directional lights (light 0 is shadowed by hybrid VX + SSCS; fill/rim stay unshadowed)
     let n_lights = i32(u.light_count.x + 0.5);
     for (var k = 0; k < n_lights; k = k + 1) {
         let Lk = normalize(u.lights_dir[k].xyz);
         let light_col = u.lights_col[k].rgb * u.lights_dir[k].w;
-        let raw_NoL = dot(N, Lk);
-        let NoL = clamp(raw_NoL, 0.0, 1.0);
-
-        // Subsurface wrap diffuse + view-aligned back-lit transmission (active even across terminator)
-        var sss_contrib = vec3<f32>(0.0);
-        if (sss > 0.001 && metallic < 0.999) {
-            let wrap = 0.5 * sss;
-            let NoL_wrap = max(0.0, (raw_NoL + wrap) / ((1.0 + wrap) * (1.0 + wrap)));
-            let back_dir = -normalize(Lk + N * 0.35);
-            let back_lobe = pow(clamp(dot(V, back_dir), 0.0, 1.0), 3.0) * sss * 0.35;
-            sss_contrib = sss_col * albedo * (1.0 - metallic) * (NoL_wrap * sss / PI + back_lobe) * light_col;
-        }
-
-        if (NoL <= 0.0) {
-            direct = direct + sss_contrib;
-            continue;
-        }
-
-        let H = normalize(V + Lk);
-        let NoH = clamp(dot(N, H), 0.0, 1.0);
-        let VoH = clamp(dot(V, H), 0.0, 1.0);
-        let LoH = VoH;
-
-        var D = 0.0;
-        var Vis = 0.0;
-        if (use_aniso) {
-            let ToH = dot(T, H);
-            let BoH = dot(B, H);
-            let ToL = dot(T, Lk);
-            let BoL = dot(B, Lk);
-            D = D_GGX_Anisotropic(ToH, BoH, NoH, at, ab_aniso);
-            Vis = V_SmithGGXCorrelated_Anisotropic(at, ab_aniso, ToV, BoV, ToL, BoL, NoV, NoL);
+        let c = eval_single_light(N, V, Lk, light_col, p);
+        if (k == 0) {
+            sun_direct = sun_direct + c;
         } else {
-            D = D_GGX(NoH, a);
-            Vis = V_SmithGGXCorrelated(NoV, NoL, a);
+            unshadowed_direct = unshadowed_direct + c;
         }
+    }
 
-        let F_base = F_Schlick3_F90(F0, F90, VoH);
-        var F = F_base;
-        if (irid > 0.001) {
-            let F_irid = eval_iridescence(1.0, irid_ior, VoH, irid_nm, F0);
-            F = mix(F_base, F_irid, irid);
+    // 2. 2.5D Tiled Forward+ Local Lights (point + spot) via fixed 128-bit per-tile bitmask
+    let n_local = u32(max(u.tile_params.z + 0.5, 0.0));
+    if (n_local > 0u) {
+        let tiles_x = u32(max(u.tile_params.x + 0.5, 1.0));
+        let tiles_y = u32(max(u.tile_params.y + 0.5, 1.0));
+        let tile_x = min(u32(max(clip_xy.x, 0.0)) / 16u, tiles_x - 1u);
+        let tile_y = min(u32(max(clip_xy.y, 0.0)) / 16u, tiles_y - 1u);
+        let base_word = (tile_y * tiles_x + tile_x) * 4u;
+
+        for (var w = 0u; w < 4u; w = w + 1u) {
+            var mask = tile_masks[base_word + w];
+            while (mask != 0u) {
+                let bit = countTrailingZeros(mask);
+                mask = mask & (mask - 1u);
+                let li = w * 32u + bit;
+                if (li >= n_local) { continue; }
+                let ll = local_lights[li];
+                let to_light = ll.pos_range.xyz - world_pos;
+                let d2 = dot(to_light, to_light);
+                let range = max(ll.pos_range.w, 1e-3);
+                if (d2 >= range * range) { continue; }
+
+                let inv_d = inverseSqrt(max(d2, 1e-6));
+                let Lk = to_light * inv_d;
+
+                // Physical inverse-square attenuation with smooth Frostbite range windowing
+                let ratio2 = d2 / (range * range);
+                let win = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
+                var atten = (win * win) / (d2 + 0.01);
+
+                if (ll.spot_outer.x > 0.5) {
+                    let cos_theta = dot(-Lk, ll.dir_inner.xyz);
+                    let cos_outer = ll.spot_outer.y;
+                    let cos_inner = max(ll.dir_inner.w, cos_outer + 1e-4);
+                    let spot_f = smoothstep(cos_outer, cos_inner, cos_theta);
+                    atten = atten * spot_f;
+                }
+
+                if (atten > 1e-5) {
+                    let light_col = ll.color_int.rgb * (ll.color_int.w * atten);
+                    unshadowed_direct = unshadowed_direct + eval_single_light(N, V, Lk, light_col, p);
+                }
+            }
         }
-
-        let spec = D * Vis * F * energy_comp;
-        let diff_brdf = Fd_Frostbite(NoV, NoL, LoH, rough);
-        let diff = albedo * (1.0 - metallic) * (1.0 - sss * 0.5) * diff_brdf * (vec3<f32>(1.0) - F);
-
-        var c = (diff + spec) * light_col * NoL + sss_contrib;
-
-        // Microfiber Sheen Layer (Estevez & Kulla 2017) with energy-conserving base attenuation
-        if (sheen_max > 0.001) {
-            let el_sheen = E_sheen(NoL, sheen_rough);
-            let sheen_scale = max(0.0, 1.0 - sheen_max * max(ev_sheen, el_sheen));
-            let sheen_spec = sheen_col * D_Charlie(sheen_rough, NoH) * V_Neubelt(NoV, NoL);
-            c = c * sheen_scale + sheen_spec * light_col * NoL;
-        }
-
-        // Physical Clearcoat Layer (Kelemen visibility + physical clearcoat_ior)
-        if (cc > 0.001) {
-            let acc = cc_rough * cc_rough;
-            let Dc = D_GGX(NoH, acc);
-            let Vc = V_Kelemen(LoH);
-            let Fc = F_Schlick1_F90(f0_coat, 1.0, VoH);
-            let coat = cc * Fc;
-            c = c * (1.0 - coat) + vec3<f32>(Dc * Vc * coat) * light_col * NoL;
-        }
-
-        direct = direct + c;
     }
 
     // Soft indirect microfiber sheen IBL rim (not handled by G-buffer composite -> zero double-counting)
-    if (sheen_max > 0.001) {
-        let sheen_ibl = sheen_col * ev_sheen * irradiance(N) * u.sky_params.y;
-        direct = direct + sheen_ibl;
+    if (p.sheen_max > 0.001) {
+        let sheen_ibl = p.sheen_col * p.ev_sheen * irradiance(N) * u.sky_params.y;
+        unshadowed_direct = unshadowed_direct + sheen_ibl;
     }
 
-    return direct;
+    var out_d: DirectLightingOut;
+    out_d.sun = sun_direct;
+    out_d.unshadowed = unshadowed_direct;
+    return out_d;
 }
 
 @fragment
@@ -470,14 +603,17 @@ fn fs_main(i: VsOut, @builtin(front_facing) ff: bool) -> MrtOut {
     let cc_rough = clamp(mat.params.z, 0.04, 1.0);
     let ior = clamp(mat.params.w, 1.0, 2.5);
 
-    let direct = eval_direct_bsdf(N, i.tangent.xyz, V, mat);
+    let d_out = eval_direct_bsdf(N, i.tangent.xyz, V, i.world_pos, i.clip.xy, mat);
+    let total_direct = d_out.sun + d_out.unshadowed;
 
-    let direct_lum = dot(direct, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let emit_lum = dot(mat.emissive.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let shadowable = clamp(direct_lum / max(direct_lum + emit_lum, 1e-5), 0.0, 1.0);
+    // Only the dominant directional sun contribution is shadowed by VX + SSCS; local point/spot
+    // lights, fill/rim lights, and HDR emission remain unaffected inside sun-shadowed regions.
+    let sun_lum = dot(d_out.sun, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let unshadowed_lum = dot(d_out.unshadowed + mat.emissive.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let shadowable = clamp(sun_lum / max(sun_lum + unshadowed_lum, 1e-5), 0.0, 1.0);
 
     var o: MrtOut;
-    o.direct_hdr = vec4<f32>(direct + mat.emissive.rgb, 1.0);
+    o.direct_hdr = vec4<f32>(total_direct + mat.emissive.rgb, 1.0);
     o.g_normal_rough = vec4<f32>(N, rough);
     o.g_albedo_metal = vec4<f32>(albedo, metallic);
     o.g_coat_ior = vec4<f32>(cc, cc_rough, clamp((ior - 1.0) / 1.5, 0.0, 1.0), 0.55 + 0.45 * shadowable);
@@ -640,7 +776,8 @@ fn fs_ui(i: UiOut, @builtin(front_facing) ff: bool) -> MrtOut {
     ui_mat.sheen = vec4<f32>(0.0, 0.0, 0.0, 0.5);
     ui_mat.subsurface = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     ui_mat.extra = vec4<f32>(400.0, 0.0, 0.0, 0.0);
-    let direct = eval_direct_bsdf(N, vec3<f32>(1.0, 0.0, 0.0), V, ui_mat);
+    let d_ui = eval_direct_bsdf(N, vec3<f32>(1.0, 0.0, 0.0), V, i.world_pos, i.clip.xy, ui_mat);
+    let direct = d_ui.sun + d_ui.unshadowed;
 
     var o: MrtOut;
     o.direct_hdr = vec4<f32>(direct + emissive, alpha);

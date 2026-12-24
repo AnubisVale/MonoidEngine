@@ -21,7 +21,8 @@ use crate::physics::{
 };
 use crate::scene::{
     Camera, CameraStore, DirectionalLight, DirectionalLightStore, GlobalIllumination,
-    GlobalIlluminationStore, PbrMaterial, PbrMaterialStore, Skybox, SkyboxStore,
+    GlobalIlluminationStore, LocalLight, LocalLightStore, PbrMaterial, PbrMaterialStore, Skybox,
+    SkyboxStore,
 };
 use crate::scheduler::BatchPool;
 use crate::ui::{
@@ -62,6 +63,7 @@ pub struct BuiltinIds {
     pub sphere_collider: ComponentId,
     pub capsule_collider: ComponentId,
     pub locomotion_controller: ComponentId,
+    pub local_light: ComponentId,
 }
 
 impl BuiltinIds {
@@ -92,6 +94,7 @@ impl BuiltinIds {
         sphere_collider: ComponentId(22),
         capsule_collider: ComponentId(23),
         locomotion_controller: ComponentId(24),
+        local_light: ComponentId(25),
     };
 
     /// Combined mask of all UI stores for scheduler conflict tracking.
@@ -161,6 +164,7 @@ impl Default for World {
             sphere_collider: registry.register(SphereColliderStore::default()),
             capsule_collider: registry.register(CapsuleColliderStore::default()),
             locomotion_controller: registry.register(LocomotionControllerStore::default()),
+            local_light: registry.register(LocalLightStore::default()),
         };
         debug_assert_eq!(builtins, BuiltinIds::DEFAULT);
         World {
@@ -624,6 +628,13 @@ impl World {
         self.mark_present(e, self.builtins.pbr_material);
     }
 
+    pub fn insert_local_light(&mut self, e: Entity, l: LocalLight) {
+        if !self.entities.is_alive(e) {
+            return;
+        }
+        self.local_lights_mut().insert(e, l);
+        self.mark_present(e, self.builtins.local_light);
+    }
     pub fn insert_light(&mut self, e: Entity, l: DirectionalLight) {
         if !self.entities.is_alive(e) {
             return;

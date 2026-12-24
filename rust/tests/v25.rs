@@ -17,22 +17,22 @@ fn toroidal_texel_to_world_cell_is_exact_bijection_across_positive_and_negative_
         [-1000, 513, -77],
     ];
     for origin in origins {
-        // Test 1D along each axis for full 0..64 bijection
+        // Test 1D along each axis for full 0..32 bijection
         for axis in 0..3 {
-            let mut seen = [false; 64];
-            for t in 0u32..64 {
+            let mut seen = [false; 32];
+            for t in 0u32..32 {
                 let mut tid = [0u32; 3];
                 tid[axis] = t;
                 let wc = toroidal_texel_to_world_cell(tid, origin);
                 let c = wc[axis];
                 assert!(
-                    c >= origin[axis] && c < origin[axis] + 64,
+                    c >= origin[axis] && c < origin[axis] + 32,
                     "world cell {c} outside [{}, {}) for origin={origin:?}, tid={t}",
                     origin[axis],
-                    origin[axis] + 64
+                    origin[axis] + 32
                 );
                 assert_eq!(
-                    (c as u32) & 63,
+                    (c as u32) & 31,
                     t,
                     "world cell {c} must wrap back to toroidal texel {t}"
                 );
@@ -42,7 +42,7 @@ fn toroidal_texel_to_world_cell_is_exact_bijection_across_positive_and_negative_
             }
             assert!(
                 seen.iter().all(|&s| s),
-                "every cell in [origin, origin+64) must be covered"
+                "every cell in [origin, origin+32) must be covered"
             );
         }
     }
@@ -58,15 +58,15 @@ fn world_locked_mip_pyramid_is_strictly_phase_invariant_when_origin_cell_shifts(
 
     // Build toroidal mip pyramid (mips 0..6) for a given origin_cell using exact cs_voxel_mip 2x box filter
     let build_mips = |origin: i32| -> Vec<Vec<f32>> {
-        let mut mips: Vec<Vec<f32>> = Vec::with_capacity(6);
-        let mut m0 = vec![0.0f32; 64];
-        for tid in 0u32..64 {
+        let mut mips: Vec<Vec<f32>> = Vec::with_capacity(4);
+        let mut m0 = vec![0.0f32; 32];
+        for tid in 0u32..32 {
             let wc = toroidal_texel_to_world_cell([tid, 0, 0], [origin, 0, 0])[0];
             m0[tid as usize] = world_val(wc);
         }
         mips.push(m0);
-        for m in 1..6 {
-            let dim = 64usize >> m;
+        for m in 1..4 {
+            let dim = 32usize >> m;
             let prev = &mips[m - 1];
             let mut cur = vec![0.0f32; dim];
             for tid in 0..dim {
@@ -86,9 +86,9 @@ fn world_locked_mip_pyramid_is_strictly_phase_invariant_when_origin_cell_shifts(
         let shifted_origin = base_origin + shift;
         let shifted_mips = build_mips(shifted_origin);
         let overlap_min = base_origin.max(shifted_origin);
-        let overlap_max = (base_origin + 64).min(shifted_origin + 64);
+        let overlap_max = (base_origin + 32).min(shifted_origin + 32);
 
-        for mip in 0u32..6 {
+        for mip in 0u32..4 {
             let span = 1i32 << mip;
             // Any mip cell whose entire 2^mip world footprint lies strictly inside the shared overlap
             // must have identical pooled radiance regardless of origin_cell shift.
@@ -115,7 +115,7 @@ fn voxel_origin_and_center_scale_cleanly_across_extremes() {
     let fwd = Vec3::new(-0.98, -0.05, -0.18).normalize();
     for scale in [0.001_f32, 0.1, 1.0, 10.0, 1000.0] {
         let extent = 28.0 * scale;
-        let voxel_size = extent / 64.0;
+        let voxel_size = extent / 32.0;
         let origin = compute_voxel_origin_cell(eye * scale, fwd, extent);
         let center = compute_snapped_voxel_center(eye * scale, fwd, extent);
         let world_min = center - Vec3::splat(extent * 0.5);
@@ -137,13 +137,13 @@ fn v25_toroidal_shader_invariants_and_naga_validation() {
 
     // Toroidal world-locked inject & prev_voxel sampling in gi_voxel.wgsl
     assert!(v.contains("let origin_cell = vec3<i32>(round(world_min / voxel_size));"));
-    assert!(v.contains("(gid.x - bitcast<u32>(origin_cell.x)) & 63u"));
+    assert!(v.contains("(gid.x - bitcast<u32>(origin_cell.x)) & 31u"));
     assert!(v.contains("let tor_uvw = pos * inv_extent;"));
 
     // Dedicated Repeat sampler binding 10 + max_safe_mip wrap-seam guard + grazing SSR fade in gi_resolve.wgsl
     assert!(r.contains("@group(0) @binding(10) var s_voxel: sampler;"));
     assert!(r.contains("let max_safe_mip = max(0.0, log2(max(1.0, edge * VOXEL_DIM * 0.5)));"));
-    assert!(r.contains("textureSampleLevel(t_voxel, s_voxel, tor_uvw, mip)"));
+    assert!(r.contains("textureSampleLevel(t_voxel_l3, s_voxel, tor_uvw, mip)"));
     assert!(r.contains("let grazing_fade = smoothstep(0.05, 0.22, NoV);"));
 
     for (name, src) in [

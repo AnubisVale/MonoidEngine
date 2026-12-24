@@ -6,15 +6,21 @@ mod targets;
 
 pub use device::Core;
 
+use super::clipmap::{CLIPMAP_LEVELS, VOXEL_DIM};
+use super::forward_plus::compute_tile_dims;
 use super::uniforms::*;
 use crate::engine::{InstanceData, MeshDrawBatch, RenderSnapshot};
 use crate::render_graph::{build_engine_frame_graph, FramePassKey};
+use crate::scene::MAX_LOCAL_LIGHTS;
 use crate::tap_queue::Ray;
 use crate::ui::UiInstance;
 use glam::{Mat4, Vec3};
 use mesh_cache::sync_gpu_meshes;
 use std::time::Instant;
-use targets::{build_gi_targets, make_voxel_inject_binds, GiTargets, VoxelInjectBindInputs};
+use targets::{
+    build_gi_targets, make_fwd_bind, make_voxel_inject_binds, FwdBindInputs, GiTargets,
+    VoxelInjectBindInputs,
+};
 
 pub struct SurfaceState {
     pub surface: wgpu::Surface<'static>,
@@ -275,12 +281,44 @@ impl Renderer {
         let fh = s.config.height;
 
         core.frame_idx = core.frame_idx.wrapping_add(1);
-        let ud = build_uniforms(snap, fw, fh, s.targets.hiz_mips, t, core.frame_idx, s.srgb);
+        let mut ud = build_uniforms(snap, fw, fh, s.targets.hiz_mips, t, core.frame_idx, s.srgb);
+        let fwd_vec = Vec3::new(
+            ud.uniforms.cam_fwd[0],
+            ud.uniforms.cam_fwd[1],
+            ud.uniforms.cam_fwd[2],
+        );
+        let clipmap_updates = if snap.gi.enabled {
+            let upd = core.clipmap_sched.plan_frame(
+                ud.eye,
+                fwd_vec,
+                ud.uniforms.gi_params1[0],
+                ud.uniforms.gi_params4[2],
+                snap.gi.clipmap_round_robin,
+                false,
+            );
+            let packed = core.clipmap_sched.packed_centers();
+            ud.uniforms.clipmap_centers = packed;
+            ud.uniforms.gi_params3[1] = packed[0][0];
+            ud.uniforms.gi_params3[2] = packed[0][1];
+            ud.uniforms.gi_params3[3] = packed[0][2];
+            upd
+        } else {
+            [false; CLIPMAP_LEVELS]
+        };
         self.inv_view_proj = ud.view_proj.inverse();
         self.eye = ud.eye;
         self.view_size = (fw as f32, fh as f32);
         core.queue
             .write_buffer(&core.ubuf, 0, bytemuck::bytes_of(&ud.uniforms));
+
+        if !snap.local_lights.is_empty() {
+            let n_ll = snap.local_lights.len().min(MAX_LOCAL_LIGHTS);
+            core.queue.write_buffer(
+                &core.local_lights_buf,
+                0,
+                bytemuck::cast_slice(&snap.local_lights[..n_ll]),
+            );
+        }
 
         // ---- Upload mesh & UI instance buffers ----
         if snap.mesh_table.revision != core.last_mesh_table_rev {
@@ -296,27 +334,15 @@ impl Renderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            core.fwd_bind = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("fwd_bg"),
+            s.targets.fwd_bind = make_fwd_bind(&FwdBindInputs {
+                device: &core.device,
                 layout: &core.fwd_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: core.ubuf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&core.font_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&core.font_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: core.instances.as_entire_binding(),
-                    },
-                ],
+                ubuf: &core.ubuf,
+                font_view: &core.font_view,
+                font_sampler: &core.font_sampler,
+                instances: &core.instances,
+                local_lights: &core.local_lights_buf,
+                tile_masks: &s.targets.tile_masks_buf,
             });
         }
         if count > 0 {
@@ -344,7 +370,6 @@ impl Renderer {
 
         // ---- Pack scene meshes + glowing UI quads for 3D compute voxelization ----
         let gi_enabled = snap.gi.enabled;
-        let ping = core.voxel_ping;
         if gi_enabled {
             core.scratch_meshes.clear();
             for (idx, inst) in snap.instances.iter().enumerate() {
@@ -444,12 +469,12 @@ impl Renderer {
                     device: &core.device,
                     layout: &core.voxel_inject_layout,
                     ubuf: &core.ubuf,
-                    counts: &core.voxel_counts_buf,
+                    counts: &core.voxel_counts_bufs,
                     meshes: &core.voxel_meshes_buf,
                     quads: &core.voxel_quads_buf,
-                    voxel_full_views: &core.voxel_full_views,
-                    voxel_mip_views: &core.voxel_mip_views,
-                    linear_sampler: &core.voxel_sampler,
+                    clipmap_views: &core.clipmap_views,
+                    staging_view: &core.voxel_staging_view,
+                    voxel_sampler: &core.voxel_sampler,
                 });
             }
             if !core.scratch_meshes.is_empty() {
@@ -466,14 +491,21 @@ impl Renderer {
                     bytemuck::cast_slice(&core.scratch_quads),
                 );
             }
-            let vc = VoxelCounts {
-                mesh_count: core.scratch_meshes.len() as u32,
-                quad_count: core.scratch_quads.len() as u32,
-                pad0: 0,
-                pad1: 0,
-            };
-            core.queue
-                .write_buffer(&core.voxel_counts_buf, 0, bytemuck::bytes_of(&vc));
+            for (lvl, &should_upd) in clipmap_updates.iter().enumerate() {
+                if should_upd {
+                    let vc = VoxelCounts {
+                        mesh_count: core.scratch_meshes.len() as u32,
+                        quad_count: core.scratch_quads.len() as u32,
+                        level: lvl as u32,
+                        pad1: 0,
+                    };
+                    core.queue.write_buffer(
+                        &core.voxel_counts_bufs[lvl],
+                        0,
+                        bytemuck::bytes_of(&vc),
+                    );
+                }
+            }
         }
 
         // Recompile the declarative Render Graph ONLY when GI mode or resolution changes (zero hot-path alloc).
@@ -498,7 +530,7 @@ impl Renderer {
             count: usize,
             draw_batches: &'a [MeshDrawBatch],
             ui_count: usize,
-            ping: usize,
+            clipmap_updates: [bool; CLIPMAP_LEVELS],
         }
         let mut ctx = PassCtx {
             enc: &mut enc,
@@ -509,10 +541,57 @@ impl Renderer {
             count,
             draw_batches: &snap.draw_batches,
             ui_count,
-            ping,
+            clipmap_updates,
         };
 
         core.frame_graph.execute(&mut ctx, |pass, ctx| match pass {
+            FramePassKey::DepthPrepass => {
+                let mut rp = ctx.enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("DepthPrepass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &ctx.targets.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                if ctx.count > 0 && !ctx.draw_batches.is_empty() {
+                    rp.set_bind_group(0, &ctx.targets.fwd_bind, &[]);
+                    rp.set_pipeline(&core.depth_pipe);
+                    for batch in ctx.draw_batches {
+                        if let Some(Some(entry)) = core.gpu_meshes.get(batch.mesh.slot()) {
+                            if entry.generation == batch.mesh.generation && entry.gpu.count > 0 {
+                                rp.set_vertex_buffer(0, entry.gpu.vb.slice(..));
+                                rp.set_index_buffer(
+                                    entry.gpu.ib.slice(..),
+                                    wgpu::IndexFormat::Uint16,
+                                );
+                                rp.draw_indexed(
+                                    0..entry.gpu.count,
+                                    0,
+                                    batch.first_instance
+                                        ..(batch.first_instance + batch.instance_count),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            FramePassKey::LightCull => {
+                let (tiles_x, tiles_y) = compute_tile_dims(ctx.fw, ctx.fh);
+                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("LightCullPass"),
+                    timestamp_writes: None,
+                });
+                cp.set_pipeline(&core.light_cull_pipe);
+                cp.set_bind_group(0, &ctx.targets.light_cull_bind, &[]);
+                cp.dispatch_workgroups(tiles_x, tiles_y, 1);
+            }
             FramePassKey::ForwardMrt => {
                 let clear0 = wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -549,7 +628,7 @@ impl Renderer {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &ctx.targets.depth_view,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
+                            load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -557,7 +636,7 @@ impl Renderer {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                rp.set_bind_group(0, &core.fwd_bind, &[]);
+                rp.set_bind_group(0, &ctx.targets.fwd_bind, &[]);
                 rp.set_pipeline(&core.sky_pipe);
                 rp.draw(0..3, 0..1);
                 if ctx.count > 0 && !ctx.draw_batches.is_empty() {
@@ -606,26 +685,55 @@ impl Renderer {
                 }
             }
             FramePassKey::VoxelInject => {
-                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("VoxelInjectPass"),
-                    timestamp_writes: None,
-                });
-                cp.set_pipeline(&core.voxel_inject_pipe);
-                cp.set_bind_group(0, &core.voxel_inject_binds[ctx.ping], &[]);
-                cp.dispatch_workgroups(VOXEL_DIM / 4, VOXEL_DIM / 4, VOXEL_DIM / 4);
+                let copy_extent = wgpu::Extent3d {
+                    width: VOXEL_DIM,
+                    height: VOXEL_DIM,
+                    depth_or_array_layers: VOXEL_DIM,
+                };
+                for (lvl, &should_upd) in ctx.clipmap_updates.iter().enumerate() {
+                    if !should_upd {
+                        continue;
+                    }
+                    {
+                        let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("VoxelInjectPass"),
+                            timestamp_writes: None,
+                        });
+                        cp.set_pipeline(&core.voxel_inject_pipe);
+                        cp.set_bind_group(0, &core.voxel_inject_binds[lvl], &[]);
+                        cp.dispatch_workgroups(VOXEL_DIM / 4, VOXEL_DIM / 4, VOXEL_DIM / 4);
+                    }
+                    ctx.enc.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &core.voxel_staging_tex,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &core.clipmap_tex[lvl],
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        copy_extent,
+                    );
+                }
             }
             FramePassKey::VoxelMipmap => {
-                let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("VoxelMipmapPass"),
-                    timestamp_writes: None,
-                });
-                cp.set_pipeline(&core.voxel_mip_pipe);
-                let mut dim = VOXEL_DIM;
-                for bg in &core.voxel_mip_binds[ctx.ping] {
-                    dim = (dim / 2).max(1);
-                    let g = dim.div_ceil(4);
-                    cp.set_bind_group(0, bg, &[]);
-                    cp.dispatch_workgroups(g, g, g);
+                if ctx.clipmap_updates[CLIPMAP_LEVELS - 1] {
+                    let mut cp = ctx.enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("VoxelMipmapPass"),
+                        timestamp_writes: None,
+                    });
+                    cp.set_pipeline(&core.voxel_mip_pipe);
+                    let mut dim = VOXEL_DIM;
+                    for bg in &core.voxel_mip_binds {
+                        dim = (dim / 2).max(1);
+                        let g = dim.div_ceil(4);
+                        cp.set_bind_group(0, bg, &[]);
+                        cp.dispatch_workgroups(g, g, g);
+                    }
                 }
             }
             FramePassKey::GiResolve => {
@@ -634,7 +742,7 @@ impl Renderer {
                     timestamp_writes: None,
                 });
                 cp.set_pipeline(&core.gi_resolve_pipe);
-                cp.set_bind_group(0, &ctx.targets.gi_resolve_binds[ctx.ping], &[]);
+                cp.set_bind_group(0, &ctx.targets.gi_resolve_bind, &[]);
                 cp.dispatch_workgroups(
                     ctx.targets.half_w.div_ceil(8),
                     ctx.targets.half_h.div_ceil(8),
@@ -698,10 +806,6 @@ impl Renderer {
 
         core.queue.submit(Some(enc.finish()));
         frame.present();
-
-        if gi_enabled {
-            core.voxel_ping = 1 - ping;
-        }
     }
 }
 

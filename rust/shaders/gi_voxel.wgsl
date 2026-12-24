@@ -30,6 +30,8 @@ struct Uniforms {
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
     gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness (scaled), z = gi_scale, w = unused
     gi_params5: vec4<f32>,     // x = contact_shadow_strength, y = contact_shadow_length (scaled), z = contact_shadow_thickness (scaled), w = unused
+    clipmap_centers: array<vec4<f32>, 4>, // per-level (xyz = snapped world center, w = world extent)
+    tile_params: vec4<f32>,    // x = tiles_x, y = tiles_y, z = local_light_count, w = tile_size (16)
 };
 
 struct VoxelMesh {
@@ -48,7 +50,7 @@ struct VoxelQuad {
 struct VoxelCounts {
     mesh_count: u32,
     quad_count: u32,
-    pad0: u32,
+    level: u32,
     pad1: u32,
 };
 
@@ -60,7 +62,7 @@ struct VoxelCounts {
 @group(0) @binding(5) var s_linear: sampler;
 @group(0) @binding(6) var out_voxel_mip0: texture_storage_3d<rgba16float, write>;
 
-const VOXEL_DIM: f32 = 64.0;
+const VOXEL_DIM: f32 = 32.0;
 const PI: f32 = 3.14159265359;
 
 fn sd_box(p: vec3<f32>, b: vec3<f32>) -> f32 {
@@ -141,9 +143,9 @@ fn cs_voxel_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     // with (wc & 63) == gid, keeping all mip levels (0..5) 100% phase-invariant as the camera moves.
     let world_min = center - vec3<f32>(extent * 0.5);
     let origin_cell = vec3<i32>(round(world_min / voxel_size));
-    let off_x = (gid.x - bitcast<u32>(origin_cell.x)) & 63u;
-    let off_y = (gid.y - bitcast<u32>(origin_cell.y)) & 63u;
-    let off_z = (gid.z - bitcast<u32>(origin_cell.z)) & 63u;
+    let off_x = (gid.x - bitcast<u32>(origin_cell.x)) & 31u;
+    let off_y = (gid.y - bitcast<u32>(origin_cell.y)) & 31u;
+    let off_z = (gid.z - bitcast<u32>(origin_cell.z)) & 31u;
     let wc = origin_cell + vec3<i32>(i32(off_x), i32(off_y), i32(off_z));
     let wp = (vec3<f32>(wc) + vec3<f32>(0.5)) * voxel_size;
 

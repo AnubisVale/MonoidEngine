@@ -16,15 +16,16 @@ fn snap(w: &World) -> RenderSnapshot {
 #[test]
 fn frustum_biased_voxel_volume_covers_cornell_box_from_15m_viewpoint() {
     let g = GlobalIllumination::default();
-    assert!((g.voxel_world_extent - 28.0).abs() < 1e-5);
+    assert!((g.voxel_world_extent - 16.0).abs() < 1e-5);
     assert!((g.ssr_max_roughness - 0.45).abs() < 1e-5);
 
     // Exact camera position from the v23 bug report looking toward the Cornell Box at (-3.9, -1.54, 3.9)
     let eye = Vec3::new(11.2, -0.2, 6.6);
     let cornell_center = Vec3::new(-3.9, 0.2, 3.9);
     let fwd = (cornell_center - eye).normalize();
-    let vc = compute_snapped_voxel_center(eye, fwd, g.voxel_world_extent);
-    let half = g.voxel_world_extent * 0.5;
+    let l2_extent = g.voxel_world_extent * 4.0; // L2 = 64 m clipmap covers 15 m viewpoint with huge margin
+    let vc = compute_snapped_voxel_center(eye, fwd, l2_extent);
+    let half = l2_extent * 0.5;
     let min_b = vc - Vec3::splat(half);
     let max_b = vc + Vec3::splat(half);
 

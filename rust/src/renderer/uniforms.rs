@@ -1,16 +1,18 @@
 //! GPU uniform buffer layout, uniform builder, and bind-group layout helpers.
 
+use super::clipmap::{
+    clipmap_level_extent, compute_snapped_voxel_center, CLIPMAP_LEVELS, VOXEL_DIM,
+};
+use super::forward_plus::compute_tile_dims;
 use crate::engine::RenderSnapshot;
 use crate::mesh;
-use crate::scene::{GlobalIllumination, MAX_LIGHTS};
+use crate::scene::{GlobalIllumination, FORWARD_PLUS_TILE_SIZE, MAX_LIGHTS, MAX_LOCAL_LIGHTS};
 use glam::{Mat4, Vec3};
 
 pub(super) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(super) const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(super) const COAT_FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(super) const HIZ_FMT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-pub(super) const VOXEL_DIM: u32 = 64;
-pub(super) const VOXEL_MIPS: u32 = 6; // 64 -> 32 -> 16 -> 8 -> 4 -> 2
 pub(super) const MAX_HIZ_MIPS: u32 = 7;
 
 #[repr(C)]
@@ -44,6 +46,8 @@ pub struct Uniforms {
     pub gi_params3: [f32; 4],
     pub gi_params4: [f32; 4],
     pub gi_params5: [f32; 4],
+    pub clipmap_centers: [[f32; 4]; CLIPMAP_LEVELS],
+    pub tile_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -68,7 +72,7 @@ pub(super) struct VoxelQuad {
 pub(super) struct VoxelCounts {
     pub(super) mesh_count: u32,
     pub(super) quad_count: u32,
-    pub(super) pad0: u32,
+    pub(super) level: u32,
     pub(super) pad1: u32,
 }
 
@@ -103,64 +107,6 @@ pub fn compute_effective_gi_scale(player_scale: f32, gi: &GlobalIllumination) ->
         manual
     };
     base.clamp(1e-3, 1e3)
-}
-
-/// Compute the integer world-space minimum voxel cell `origin_cell` for the active 64^3 toroidal window
-/// `[origin_cell, origin_cell + 64)`. Moves smoothly in 1-voxel increments while every interior voxel
-/// and every mip level (0..5) stays 100% locked to world coordinates (zero mip-phase popping).
-#[inline]
-pub fn compute_voxel_origin_cell(eye: Vec3, fwd: Vec3, eff_extent: f32) -> [i32; 3] {
-    let voxel_size = (eff_extent / VOXEL_DIM as f32).max(1e-5);
-    let target = eye + fwd.normalize_or_zero() * (eff_extent * 0.22);
-    let desired_min = target - Vec3::splat(eff_extent * 0.5);
-    [
-        (desired_min.x / voxel_size).floor() as i32,
-        (desired_min.y / voxel_size).floor() as i32,
-        (desired_min.z / voxel_size).floor() as i32,
-    ]
-}
-
-/// Center of the active world-locked toroidal voxel window `[origin_cell, origin_cell + 64)`.
-/// Exact integer cell alignment: `world_min = voxel_center - 0.5 * eff_extent = origin_cell * voxel_size`.
-#[inline]
-pub fn compute_snapped_voxel_center(eye: Vec3, fwd: Vec3, eff_extent: f32) -> Vec3 {
-    let voxel_size = (eff_extent / VOXEL_DIM as f32).max(1e-5);
-    let origin = compute_voxel_origin_cell(eye, fwd, eff_extent);
-    let half_dim = (VOXEL_DIM / 2) as f32;
-    Vec3::new(
-        (origin[0] as f32 + half_dim) * voxel_size,
-        (origin[1] as f32 + half_dim) * voxel_size,
-        (origin[2] as f32 + half_dim) * voxel_size,
-    )
-}
-
-/// Bijection mapping a toroidal mip-0 storage texel `tid in [0, 64)^3` to its unique world-space
-/// integer cell `wc in [origin_cell, origin_cell + 64)` such that `(wc as u32) & 63 == tid`.
-#[inline]
-pub fn toroidal_texel_to_world_cell(tid: [u32; 3], origin_cell: [i32; 3]) -> [i32; 3] {
-    let mask = VOXEL_DIM - 1;
-    let map = |t: u32, o: i32| -> i32 {
-        let off = t.wrapping_sub(o as u32) & mask;
-        o.wrapping_add(off as i32)
-    };
-    [
-        map(tid[0], origin_cell[0]),
-        map(tid[1], origin_cell[1]),
-        map(tid[2], origin_cell[2]),
-    ]
-}
-
-/// World-locked toroidal texel index for world cell `wc` at mip level `mip` (`0..VOXEL_MIPS`).
-/// Invariant to `origin_cell`: child `(wc >> (m-1)) & (2*dim - 1)` always maps to `2 * tid + {0, 1}`.
-#[inline]
-pub fn world_cell_to_toroidal_mip_texel(wc: [i32; 3], mip: u32) -> [u32; 3] {
-    let dim = VOXEL_DIM >> mip;
-    let mask = dim - 1;
-    [
-        ((wc[0] >> mip) as u32) & mask,
-        ((wc[1] >> mip) as u32) & mask,
-        ((wc[2] >> mip) as u32) & mask,
-    ]
 }
 
 /// Build the GPU uniform block from the ECS snapshot (Camera, DirectionalLights, Skybox, GlobalIllumination).
@@ -276,6 +222,23 @@ pub fn build_uniforms(
             (g.contact_shadow_thickness.clamp(0.01, 1.0) * gi_scale).clamp(1e-5, 1000.0),
             0.0,
         ],
+        clipmap_centers: {
+            let eff_l0 = (g.voxel_world_extent.clamp(2.0, 128.0) * gi_scale).clamp(2e-3, 128_000.0);
+            std::array::from_fn(|lvl| {
+                let ext = clipmap_level_extent(eff_l0, lvl);
+                let vc = compute_snapped_voxel_center(eye, fwd, ext);
+                [vc.x, vc.y, vc.z, ext]
+            })
+        },
+        tile_params: {
+            let (tx, ty) = compute_tile_dims(full_w, full_h);
+            [
+                tx as f32,
+                ty as f32,
+                snap.local_lights.len().min(MAX_LOCAL_LIGHTS) as f32,
+                FORWARD_PLUS_TILE_SIZE as f32,
+            ]
+        },
     };
     UniformsData {
         uniforms: u,
@@ -336,14 +299,11 @@ pub(super) fn make_2d_tex(
     (tex, view)
 }
 
-pub(super) fn make_voxel_tex(
+pub(super) fn make_clipmap_tex(
     device: &wgpu::Device,
     label: &str,
-) -> (
-    wgpu::Texture,
-    wgpu::TextureView,
-    [wgpu::TextureView; VOXEL_MIPS as usize],
-) {
+    mips: u32,
+) -> (wgpu::Texture, wgpu::TextureView, Vec<wgpu::TextureView>) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -351,22 +311,64 @@ pub(super) fn make_voxel_tex(
             height: VOXEL_DIM,
             depth_or_array_layers: VOXEL_DIM,
         },
-        mip_level_count: VOXEL_MIPS,
+        mip_level_count: mips,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
         format: HDR,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let full = tex.create_view(&Default::default());
-    let mips = std::array::from_fn(|m| {
-        tex.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: m as u32,
-            mip_level_count: Some(1),
-            ..Default::default()
+    let mip_views = (0..mips)
+        .map(|m| {
+            tex.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: m,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
         })
+        .collect();
+    (tex, full, mip_views)
+}
+
+pub(super) fn make_voxel_staging_tex(
+    device: &wgpu::Device,
+    label: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: VOXEL_DIM,
+            height: VOXEL_DIM,
+            depth_or_array_layers: VOXEL_DIM,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: HDR,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
     });
-    (tex, full, mips)
+    let view = tex.create_view(&Default::default());
+    (tex, view)
+}
+
+pub(super) fn bgl_storage_rw(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
 }
 
 pub(super) fn bgl_uniform(

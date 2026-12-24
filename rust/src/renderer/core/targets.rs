@@ -1,5 +1,7 @@
 //! Size-dependent GI render targets (G-buffer, Hi-Z, half-res GI, HDR history) and voxel-injection bind groups.
 
+use super::super::clipmap::CLIPMAP_LEVELS;
+use super::super::forward_plus::tile_mask_buffer_len;
 use super::super::uniforms::*;
 use super::device::Core;
 
@@ -26,7 +28,10 @@ pub(super) struct GiTargets {
     pub(super) prev_hdr_tex: wgpu::Texture,
     pub(super) hiz_copy_bind: wgpu::BindGroup,
     pub(super) hiz_down_binds: Vec<wgpu::BindGroup>,
-    pub(super) gi_resolve_binds: [wgpu::BindGroup; 2],
+    pub(super) tile_masks_buf: wgpu::Buffer,
+    pub(super) light_cull_bind: wgpu::BindGroup,
+    pub(super) fwd_bind: wgpu::BindGroup,
+    pub(super) gi_resolve_bind: wgpu::BindGroup,
     pub(super) composite_bind: wgpu::BindGroup,
     pub(super) tonemap_bind: wgpu::BindGroup,
 }
@@ -175,57 +180,107 @@ pub(super) fn build_gi_targets(core: &Core, w: u32, h: u32) -> GiTargets {
         })
         .collect();
 
-    let gi_resolve_binds = std::array::from_fn(|ping| {
-        core.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gi_resolve_bg"),
-            layout: &core.gi_resolve_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: core.ubuf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&_hiz_full_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&g_normal_rough_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&g_albedo_metal_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&g_coat_ior_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&prev_hdr_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&core.voxel_full_views[ping]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&core.linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&gi_diffuse_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&gi_specular_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::Sampler(&core.voxel_sampler),
-                },
-            ],
-        })
+    let tile_words = tile_mask_buffer_len(w, h).max(4);
+    let tile_masks_buf = core.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tile_light_masks"),
+        size: (tile_words * std::mem::size_of::<u32>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let light_cull_bind = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("light_cull_bg"),
+        layout: &core.light_cull_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: core.ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&_hiz_full_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: core.local_lights_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: tile_masks_buf.as_entire_binding(),
+            },
+        ],
+    });
+    let fwd_bind = make_fwd_bind(&FwdBindInputs {
+        device: &core.device,
+        layout: &core.fwd_layout,
+        ubuf: &core.ubuf,
+        font_view: &core.font_view,
+        font_sampler: &core.font_sampler,
+        instances: &core.instances,
+        local_lights: &core.local_lights_buf,
+        tile_masks: &tile_masks_buf,
+    });
+
+    let gi_resolve_bind = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("gi_resolve_bg"),
+        layout: &core.gi_resolve_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: core.ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&_hiz_full_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&g_normal_rough_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&g_albedo_metal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&g_coat_ior_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&prev_hdr_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&core.clipmap_views[0]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(&core.linear_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&gi_diffuse_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&gi_specular_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(&core.voxel_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(&core.clipmap_views[1]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(&core.clipmap_views[2]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(&core.clipmap_views[3]),
+            },
+        ],
     });
 
     let composite_bind = core.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -305,26 +360,85 @@ pub(super) fn build_gi_targets(core: &Core, w: u32, h: u32) -> GiTargets {
         prev_hdr_tex,
         hiz_copy_bind,
         hiz_down_binds,
-        gi_resolve_binds,
+        tile_masks_buf,
+        light_cull_bind,
+        fwd_bind,
+        gi_resolve_bind,
         composite_bind,
         tonemap_bind,
     }
 }
 
 /// GPU resources bound by the voxel-injection compute pass (borrowed).
+pub(super) struct FwdBindInputs<'a> {
+    pub(super) device: &'a wgpu::Device,
+    pub(super) layout: &'a wgpu::BindGroupLayout,
+    pub(super) ubuf: &'a wgpu::Buffer,
+    pub(super) font_view: &'a wgpu::TextureView,
+    pub(super) font_sampler: &'a wgpu::Sampler,
+    pub(super) instances: &'a wgpu::Buffer,
+    pub(super) local_lights: &'a wgpu::Buffer,
+    pub(super) tile_masks: &'a wgpu::Buffer,
+}
+
+pub(super) fn make_fwd_bind(inputs: &FwdBindInputs<'_>) -> wgpu::BindGroup {
+    let &FwdBindInputs {
+        device,
+        layout,
+        ubuf,
+        font_view,
+        font_sampler,
+        instances,
+        local_lights,
+        tile_masks,
+    } = inputs;
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("fwd_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(font_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(font_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: instances.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: local_lights.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: tile_masks.as_entire_binding(),
+            },
+        ],
+    })
+}
+
 pub(super) struct VoxelInjectBindInputs<'a> {
     pub(super) device: &'a wgpu::Device,
     pub(super) layout: &'a wgpu::BindGroupLayout,
     pub(super) ubuf: &'a wgpu::Buffer,
-    pub(super) counts: &'a wgpu::Buffer,
+    pub(super) counts: &'a [wgpu::Buffer; CLIPMAP_LEVELS],
     pub(super) meshes: &'a wgpu::Buffer,
     pub(super) quads: &'a wgpu::Buffer,
-    pub(super) voxel_full_views: &'a [wgpu::TextureView; 2],
-    pub(super) voxel_mip_views: &'a [[wgpu::TextureView; VOXEL_MIPS as usize]; 2],
-    pub(super) linear_sampler: &'a wgpu::Sampler,
+    pub(super) clipmap_views: &'a [wgpu::TextureView; CLIPMAP_LEVELS],
+    pub(super) staging_view: &'a wgpu::TextureView,
+    pub(super) voxel_sampler: &'a wgpu::Sampler,
 }
 
-pub(super) fn make_voxel_inject_binds(inputs: &VoxelInjectBindInputs<'_>) -> [wgpu::BindGroup; 2] {
+pub(super) fn make_voxel_inject_binds(
+    inputs: &VoxelInjectBindInputs<'_>,
+) -> [wgpu::BindGroup; CLIPMAP_LEVELS] {
     let &VoxelInjectBindInputs {
         device,
         layout,
@@ -332,12 +446,11 @@ pub(super) fn make_voxel_inject_binds(inputs: &VoxelInjectBindInputs<'_>) -> [wg
         counts,
         meshes,
         quads,
-        voxel_full_views,
-        voxel_mip_views,
-        linear_sampler,
+        clipmap_views,
+        staging_view,
+        voxel_sampler,
     } = inputs;
-    std::array::from_fn(|ping| {
-        let prev = 1 - ping;
+    std::array::from_fn(|lvl| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("voxel_inject_bg"),
             layout,
@@ -348,7 +461,7 @@ pub(super) fn make_voxel_inject_binds(inputs: &VoxelInjectBindInputs<'_>) -> [wg
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: counts.as_entire_binding(),
+                    resource: counts[lvl].as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -360,15 +473,15 @@ pub(super) fn make_voxel_inject_binds(inputs: &VoxelInjectBindInputs<'_>) -> [wg
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&voxel_full_views[prev]),
+                    resource: wgpu::BindingResource::TextureView(&clipmap_views[lvl]),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::Sampler(linear_sampler),
+                    resource: wgpu::BindingResource::Sampler(voxel_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&voxel_mip_views[ping][0]),
+                    resource: wgpu::BindingResource::TextureView(staging_view),
                 },
             ],
         })
