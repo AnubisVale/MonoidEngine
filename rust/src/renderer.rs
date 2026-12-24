@@ -290,6 +290,84 @@ fn bgl_storage_tex(binding: u32, dim: wgpu::TextureViewDimension, format: wgpu::
         count: None,
     }
 }
+
+fn create_compute_pass(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    entry_point: &str,
+    entries: &[wgpu::BindGroupLayoutEntry],
+) -> (wgpu::BindGroupLayout, wgpu::ComputePipeline) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries,
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[&layout],
+        push_constant_ranges: &[],
+    });
+    let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry_point),
+        layout: Some(&pl),
+        module,
+        entry_point: Some(entry_point),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    (layout, pipe)
+}
+
+fn create_fullscreen_pass(
+    device: &wgpu::Device,
+    label: &str,
+    module: &wgpu::ShaderModule,
+    vs_entry: &str,
+    fs_entry: &str,
+    target_format: wgpu::TextureFormat,
+    entries: &[wgpu::BindGroupLayoutEntry],
+) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries,
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[&layout],
+        push_constant_ranges: &[],
+    });
+    let targets = [Some(wgpu::ColorTargetState {
+        format: target_format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs_entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fs_entry),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview: None,
+        cache: None,
+    });
+    (layout, pipe)
+}
 fn bgl_sampler(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -778,43 +856,29 @@ impl Renderer {
             label: Some("gi_hiz.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gi_hiz.wgsl").into()),
         });
-        let hiz_copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hiz_copy_bgl"),
-            entries: &[
+        let (hiz_copy_layout, hiz_copy_pipe) = create_compute_pass(
+            &device, "hiz_copy_bgl", &hiz_shader, "cs_hiz_copy",
+            &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
                 bgl_storage_tex(1, wgpu::TextureViewDimension::D2, HIZ_FMT),
             ],
-        });
-        let hiz_copy_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&hiz_copy_layout], push_constant_ranges: &[] });
-        let hiz_copy_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cs_hiz_copy"),
-            layout: Some(&hiz_copy_pl),
-            module: &hiz_shader,
-            entry_point: Some("cs_hiz_copy"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let hiz_down_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hiz_down_bgl"),
-            entries: &[
+        );
+        let (hiz_down_layout, hiz_down_pipe) = create_compute_pass(
+            &device, "hiz_down_bgl", &hiz_shader, "cs_hiz_downsample",
+            &[
                 bgl_tex2d(0, wgpu::ShaderStages::COMPUTE, false),
                 bgl_storage_tex(1, wgpu::TextureViewDimension::D2, HIZ_FMT),
             ],
-        });
-        let hiz_down_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&hiz_down_layout], push_constant_ranges: &[] });
-        let hiz_down_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cs_hiz_downsample"),
-            layout: Some(&hiz_down_pl),
-            module: &hiz_shader,
-            entry_point: Some("cs_hiz_downsample"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        );
 
         // ---- 3. 3D Radiance Voxel Volume (64^3 Rgba16Float ping-pong) ----
         let (vt0, vf0, vm0) = make_voxel_tex(&device, "voxel_a");
@@ -846,9 +910,9 @@ impl Renderer {
             label: Some("gi_voxel.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gi_voxel.wgsl").into()),
         });
-        let voxel_inject_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("voxel_inject_bgl"),
-            entries: &[
+        let (voxel_inject_layout, voxel_inject_pipe) = create_compute_pass(
+            &device, "voxel_inject_bgl", &voxel_shader, "cs_voxel_inject",
+            &[
                 bgl_uniform(0, wgpu::ShaderStages::COMPUTE),
                 bgl_uniform(1, wgpu::ShaderStages::COMPUTE),
                 bgl_storage_ro(2, wgpu::ShaderStages::COMPUTE),
@@ -857,36 +921,18 @@ impl Renderer {
                 bgl_sampler(5, wgpu::ShaderStages::COMPUTE),
                 bgl_storage_tex(6, wgpu::TextureViewDimension::D3, HDR),
             ],
-        });
-        let voxel_inject_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&voxel_inject_layout], push_constant_ranges: &[] });
-        let voxel_inject_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cs_voxel_inject"),
-            layout: Some(&voxel_inject_pl),
-            module: &voxel_shader,
-            entry_point: Some("cs_voxel_inject"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        );
         let voxel_inject_binds = make_voxel_inject_binds(
             &device, &voxel_inject_layout, &ubuf, &voxel_counts_buf, &voxel_meshes_buf, &voxel_quads_buf,
             &voxel_full_views, &voxel_mip_views, &linear_sampler,
         );
-        let voxel_mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("voxel_mip_bgl"),
-            entries: &[
+        let (voxel_mip_layout, voxel_mip_pipe) = create_compute_pass(
+            &device, "voxel_mip_bgl", &voxel_shader, "cs_voxel_mip",
+            &[
                 bgl_tex3d(0, wgpu::ShaderStages::COMPUTE, false),
                 bgl_storage_tex(1, wgpu::TextureViewDimension::D3, HDR),
             ],
-        });
-        let voxel_mip_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&voxel_mip_layout], push_constant_ranges: &[] });
-        let voxel_mip_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cs_voxel_mip"),
-            layout: Some(&voxel_mip_pl),
-            module: &voxel_shader,
-            entry_point: Some("cs_voxel_mip"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        );
         let voxel_mip_binds = std::array::from_fn(|ping| {
             std::array::from_fn(|m| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -905,9 +951,9 @@ impl Renderer {
             label: Some("gi_resolve.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gi_resolve.wgsl").into()),
         });
-        let gi_resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("gi_resolve_bgl"),
-            entries: &[
+        let (gi_resolve_layout, gi_resolve_pipe) = create_compute_pass(
+            &device, "gi_resolve_bgl", &gi_resolve_shader, "cs_gi_resolve",
+            &[
                 bgl_uniform(0, wgpu::ShaderStages::COMPUTE),
                 bgl_tex2d(1, wgpu::ShaderStages::COMPUTE, false), // R32Float Hi-Z (textureLoad only)
                 bgl_tex2d(2, wgpu::ShaderStages::COMPUTE, false),
@@ -919,25 +965,16 @@ impl Renderer {
                 bgl_storage_tex(8, wgpu::TextureViewDimension::D2, HDR),
                 bgl_storage_tex(9, wgpu::TextureViewDimension::D2, HDR),
             ],
-        });
-        let gi_resolve_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&gi_resolve_layout], push_constant_ranges: &[] });
-        let gi_resolve_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("cs_gi_resolve"),
-            layout: Some(&gi_resolve_pl),
-            module: &gi_resolve_shader,
-            entry_point: Some("cs_gi_resolve"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        );
 
         // ---- 5. Bilateral Composite + ACES Tone-Map ----
         let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi_composite.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gi_composite.wgsl").into()),
         });
-        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("composite_bgl"),
-            entries: &[
+        let (composite_layout, composite_pipe) = create_fullscreen_pass(
+            &device, "gi_composite", &composite_shader, "vs_fsq", "fs_composite", HDR,
+            &[
                 bgl_uniform(0, wgpu::ShaderStages::FRAGMENT),
                 bgl_tex2d(1, wgpu::ShaderStages::FRAGMENT, false),
                 bgl_tex2d(2, wgpu::ShaderStages::FRAGMENT, false),
@@ -947,20 +984,7 @@ impl Renderer {
                 bgl_tex2d(6, wgpu::ShaderStages::FRAGMENT, false),
                 bgl_tex2d(7, wgpu::ShaderStages::FRAGMENT, false),
             ],
-        });
-        let composite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&composite_layout], push_constant_ranges: &[] });
-        let comp_targets = [Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL })];
-        let composite_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("gi_composite"),
-            layout: Some(&composite_pl),
-            vertex: wgpu::VertexState { module: &composite_shader, entry_point: Some("vs_fsq"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState { module: &composite_shader, entry_point: Some("fs_composite"), compilation_options: Default::default(), targets: &comp_targets }),
-            multiview: None,
-            cache: None,
-        });
+        );
         let tonemap_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tonemap_bgl"),
             entries: &[
@@ -986,7 +1010,7 @@ impl Renderer {
             _ => "GPU",
         };
         let backend_info = format!("{} · {}", info.name, backend);
-        log::info!("pbrviz v11 adapter: {} {:?} {:?}", info.name, info.backend, info.driver);
+        log::info!("pbrviz v16 adapter: {} {:?} {:?}", info.name, info.backend, info.driver);
         self.core = Some(Core {
             adapter,
             device,

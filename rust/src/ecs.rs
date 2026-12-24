@@ -99,6 +99,99 @@ pub fn sparse_set(sparse: &mut Vec<u32>, e: u32, d: u32) {
     sparse[e as usize] = d;
 }
 
+/// Declarative sparse-set Structure-of-Arrays (SoA) component store generator.
+/// Eliminates error-prone copy-paste of sparse/dense indexing and swap-remove across stores.
+#[macro_export]
+macro_rules! define_soa_store {
+    ($store:ident, $item:ident, { $( $field:ident : $ty:ty ),+ $(,)? }) => {
+        #[derive(Default, Debug)]
+        pub struct $store {
+            pub sparse: Vec<u32>,
+            pub dense_entities: Vec<u32>,
+            $( pub $field: Vec<$ty>, )+
+        }
+        impl $store {
+            pub fn new() -> Self { Self::default() }
+            pub fn len(&self) -> usize { self.dense_entities.len() }
+            pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
+            #[inline]
+            pub fn dense_of(&self, e: $crate::ecs::Entity) -> Option<usize> {
+                $crate::ecs::sparse_lookup(&self.sparse, e.index)
+            }
+            pub fn get(&self, e: $crate::ecs::Entity) -> Option<$item> {
+                self.dense_of(e).map(|d| $item {
+                    $( $field: self.$field[d], )+
+                })
+            }
+            pub fn insert(&mut self, e: $crate::ecs::Entity, v: $item) {
+                if let Some(d) = self.dense_of(e) {
+                    $( self.$field[d] = v.$field; )+
+                    return;
+                }
+                $crate::ecs::sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+                self.dense_entities.push(e.index);
+                $( self.$field.push(v.$field); )+
+            }
+            pub fn remove(&mut self, e: $crate::ecs::Entity) -> bool {
+                let d = match self.dense_of(e) { Some(d) => d, None => return false };
+                self.sparse[e.index as usize] = $crate::ecs::NONE;
+                let last = self.dense_entities.len() - 1;
+                self.dense_entities.swap_remove(d);
+                $( self.$field.swap_remove(d); )+
+                if d != last {
+                    self.sparse[self.dense_entities[d] as usize] = d as u32;
+                }
+                true
+            }
+        }
+    };
+}
+
+/// Declarative sparse-set packed component store generator for single-struct AoS payloads.
+#[macro_export]
+macro_rules! define_packed_store {
+    ($store:ident, $item:ident) => {
+        #[derive(Default, Debug)]
+        pub struct $store {
+            pub sparse: Vec<u32>,
+            pub dense_entities: Vec<u32>,
+            pub data: Vec<$item>,
+        }
+        impl $store {
+            pub fn new() -> Self { Self::default() }
+            pub fn len(&self) -> usize { self.dense_entities.len() }
+            pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
+            #[inline]
+            pub fn dense_of(&self, e: $crate::ecs::Entity) -> Option<usize> {
+                $crate::ecs::sparse_lookup(&self.sparse, e.index)
+            }
+            pub fn get(&self, e: $crate::ecs::Entity) -> Option<$item> {
+                self.dense_of(e).map(|d| self.data[d])
+            }
+            pub fn insert(&mut self, e: $crate::ecs::Entity, v: $item) {
+                if let Some(d) = self.dense_of(e) {
+                    self.data[d] = v;
+                    return;
+                }
+                $crate::ecs::sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+                self.dense_entities.push(e.index);
+                self.data.push(v);
+            }
+            pub fn remove(&mut self, e: $crate::ecs::Entity) -> bool {
+                let d = match self.dense_of(e) { Some(d) => d, None => return false };
+                self.sparse[e.index as usize] = $crate::ecs::NONE;
+                let last = self.dense_entities.len() - 1;
+                self.dense_entities.swap_remove(d);
+                self.data.swap_remove(d);
+                if d != last {
+                    self.sparse[self.dense_entities[d] as usize] = d as u32;
+                }
+                true
+            }
+        }
+    };
+}
+
 impl<T> SparseSet<T> {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense.len() }

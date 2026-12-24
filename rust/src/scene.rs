@@ -2,7 +2,6 @@
 //! PbrMaterial (per renderable), DirectionalLight, Skybox (procedural studio environment + IBL),
 //! and Camera. Sparse-set SoA, same pattern as the other stores.
 
-use crate::ecs::{sparse_lookup, sparse_set, Entity, NONE};
 use glam::{Quat, Vec3};
 
 #[inline]
@@ -94,138 +93,28 @@ impl PbrMaterial {
     }
 }
 
-#[derive(Default, Debug)]
-pub struct PbrMaterialStore {
-    pub sparse: Vec<u32>,
-    pub dense_entities: Vec<u32>,
-    pub base_color: Vec<[f32; 3]>,
-    pub hue: Vec<f32>,
-    pub metallic: Vec<f32>,
-    pub roughness: Vec<f32>,
-    pub ior: Vec<f32>,
-    pub specular_weight: Vec<f32>,
-    pub specular_tint: Vec<[f32; 3]>,
-    pub anisotropy: Vec<f32>,
-    pub anisotropy_rotation: Vec<f32>,
-    pub clearcoat: Vec<f32>,
-    pub clearcoat_roughness: Vec<f32>,
-    pub clearcoat_ior: Vec<f32>,
-    pub sheen_color: Vec<[f32; 3]>,
-    pub sheen_roughness: Vec<f32>,
-    pub iridescence: Vec<f32>,
-    pub iridescence_ior: Vec<f32>,
-    pub iridescence_thickness_nm: Vec<f32>,
-    pub subsurface: Vec<f32>,
-    pub subsurface_color: Vec<[f32; 3]>,
-    pub emissive: Vec<[f32; 3]>,
-}
-impl PbrMaterialStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn get(&self, e: Entity) -> Option<PbrMaterial> {
-        self.dense_of(e).map(|d| PbrMaterial {
-            base_color: self.base_color[d],
-            hue: self.hue[d],
-            metallic: self.metallic[d],
-            roughness: self.roughness[d],
-            ior: self.ior[d],
-            specular_weight: self.specular_weight[d],
-            specular_tint: self.specular_tint[d],
-            anisotropy: self.anisotropy[d],
-            anisotropy_rotation: self.anisotropy_rotation[d],
-            clearcoat: self.clearcoat[d],
-            clearcoat_roughness: self.clearcoat_roughness[d],
-            clearcoat_ior: self.clearcoat_ior[d],
-            sheen_color: self.sheen_color[d],
-            sheen_roughness: self.sheen_roughness[d],
-            iridescence: self.iridescence[d],
-            iridescence_ior: self.iridescence_ior[d],
-            iridescence_thickness_nm: self.iridescence_thickness_nm[d],
-            subsurface: self.subsurface[d],
-            subsurface_color: self.subsurface_color[d],
-            emissive: self.emissive[d],
-        })
-    }
-    pub fn insert(&mut self, e: Entity, m: PbrMaterial) {
-        let d = match self.dense_of(e) {
-            Some(d) => d,
-            None => {
-                sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
-                self.dense_entities.push(e.index);
-                self.base_color.push([0.0; 3]);
-                self.hue.push(0.0);
-                self.metallic.push(0.0);
-                self.roughness.push(0.0);
-                self.ior.push(1.5);
-                self.specular_weight.push(1.0);
-                self.specular_tint.push([1.0; 3]);
-                self.anisotropy.push(0.0);
-                self.anisotropy_rotation.push(0.0);
-                self.clearcoat.push(0.0);
-                self.clearcoat_roughness.push(0.1);
-                self.clearcoat_ior.push(1.5);
-                self.sheen_color.push([0.0; 3]);
-                self.sheen_roughness.push(0.5);
-                self.iridescence.push(0.0);
-                self.iridescence_ior.push(1.3);
-                self.iridescence_thickness_nm.push(400.0);
-                self.subsurface.push(0.0);
-                self.subsurface_color.push([1.0, 0.4, 0.3]);
-                self.emissive.push([0.0; 3]);
-                self.dense_entities.len() - 1
-            }
-        };
-        self.base_color[d] = m.base_color;
-        self.hue[d] = m.hue;
-        self.metallic[d] = m.metallic;
-        self.roughness[d] = m.roughness;
-        self.ior[d] = m.ior;
-        self.specular_weight[d] = m.specular_weight;
-        self.specular_tint[d] = m.specular_tint;
-        self.anisotropy[d] = m.anisotropy;
-        self.anisotropy_rotation[d] = m.anisotropy_rotation;
-        self.clearcoat[d] = m.clearcoat;
-        self.clearcoat_roughness[d] = m.clearcoat_roughness;
-        self.clearcoat_ior[d] = m.clearcoat_ior;
-        self.sheen_color[d] = m.sheen_color;
-        self.sheen_roughness[d] = m.sheen_roughness;
-        self.iridescence[d] = m.iridescence;
-        self.iridescence_ior[d] = m.iridescence_ior;
-        self.iridescence_thickness_nm[d] = m.iridescence_thickness_nm;
-        self.subsurface[d] = m.subsurface;
-        self.subsurface_color[d] = m.subsurface_color;
-        self.emissive[d] = m.emissive;
-    }
-    pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
-        self.sparse[e.index as usize] = NONE;
-        let last = self.dense_entities.len() - 1;
-        self.dense_entities.swap_remove(d);
-        self.base_color.swap_remove(d);
-        self.hue.swap_remove(d);
-        self.metallic.swap_remove(d);
-        self.roughness.swap_remove(d);
-        self.ior.swap_remove(d);
-        self.specular_weight.swap_remove(d);
-        self.specular_tint.swap_remove(d);
-        self.anisotropy.swap_remove(d);
-        self.anisotropy_rotation.swap_remove(d);
-        self.clearcoat.swap_remove(d);
-        self.clearcoat_roughness.swap_remove(d);
-        self.clearcoat_ior.swap_remove(d);
-        self.sheen_color.swap_remove(d);
-        self.sheen_roughness.swap_remove(d);
-        self.iridescence.swap_remove(d);
-        self.iridescence_ior.swap_remove(d);
-        self.iridescence_thickness_nm.swap_remove(d);
-        self.subsurface.swap_remove(d);
-        self.subsurface_color.swap_remove(d);
-        self.emissive.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
-        true
-    }
-}
+crate::define_soa_store!(PbrMaterialStore, PbrMaterial, {
+    base_color: [f32; 3],
+    hue: f32,
+    metallic: f32,
+    roughness: f32,
+    ior: f32,
+    specular_weight: f32,
+    specular_tint: [f32; 3],
+    anisotropy: f32,
+    anisotropy_rotation: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+    clearcoat_ior: f32,
+    sheen_color: [f32; 3],
+    sheen_roughness: f32,
+    iridescence: f32,
+    iridescence_ior: f32,
+    iridescence_thickness_nm: f32,
+    subsurface: f32,
+    subsurface_color: [f32; 3],
+    emissive: [f32; 3],
+});
 
 /// Directional light. The direction TO the light is the entity Transform's local +Z axis in world
 /// space (rotation only), so rotating the light entity in the Inspector rotates the light.
@@ -255,35 +144,10 @@ pub fn az_el_to_dir(az_deg: f32, el_deg: f32) -> Vec3 {
     Vec3::new(el.cos() * az.sin(), el.sin(), el.cos() * az.cos())
 }
 
-#[derive(Default, Debug)]
-pub struct DirectionalLightStore {
-    pub sparse: Vec<u32>,
-    pub dense_entities: Vec<u32>,
-    pub color: Vec<[f32; 3]>,
-    pub intensity: Vec<f32>,
-}
-impl DirectionalLightStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn insert(&mut self, e: Entity, l: DirectionalLight) {
-        if let Some(d) = self.dense_of(e) { self.color[d] = l.color; self.intensity[d] = l.intensity; return; }
-        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
-        self.dense_entities.push(e.index);
-        self.color.push(l.color);
-        self.intensity.push(l.intensity);
-    }
-    pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
-        self.sparse[e.index as usize] = NONE;
-        let last = self.dense_entities.len() - 1;
-        self.dense_entities.swap_remove(d);
-        self.color.swap_remove(d);
-        self.intensity.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
-        true
-    }
-}
+crate::define_soa_store!(DirectionalLightStore, DirectionalLight, {
+    color: [f32; 3],
+    intensity: f32,
+});
 
 /// Procedural studio environment used both as the background skybox and as the PBR image-based light.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -336,32 +200,7 @@ impl Default for Skybox {
     }
 }
 
-#[derive(Default, Debug)]
-pub struct SkyboxStore {
-    pub sparse: Vec<u32>,
-    pub dense_entities: Vec<u32>,
-    pub data: Vec<Skybox>,
-}
-impl SkyboxStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn insert(&mut self, e: Entity, s: Skybox) {
-        if let Some(d) = self.dense_of(e) { self.data[d] = s; return; }
-        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
-        self.dense_entities.push(e.index);
-        self.data.push(s);
-    }
-    pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
-        self.sparse[e.index as usize] = NONE;
-        let last = self.dense_entities.len() - 1;
-        self.dense_entities.swap_remove(d);
-        self.data.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
-        true
-    }
-}
+crate::define_packed_store!(SkyboxStore, Skybox);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -374,46 +213,12 @@ impl Default for Camera {
     fn default() -> Self { Camera { fov_y_deg: 45.0, near: 0.05, far: 200.0, exposure: 1.0 } }
 }
 
-#[derive(Default, Debug)]
-pub struct CameraStore {
-    pub sparse: Vec<u32>,
-    pub dense_entities: Vec<u32>,
-    pub fov_y_deg: Vec<f32>,
-    pub near: Vec<f32>,
-    pub far: Vec<f32>,
-    pub exposure: Vec<f32>,
-}
-impl CameraStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn get(&self, e: Entity) -> Option<Camera> {
-        self.dense_of(e).map(|d| Camera { fov_y_deg: self.fov_y_deg[d], near: self.near[d], far: self.far[d], exposure: self.exposure[d] })
-    }
-    pub fn insert(&mut self, e: Entity, c: Camera) {
-        if let Some(d) = self.dense_of(e) {
-            self.fov_y_deg[d] = c.fov_y_deg; self.near[d] = c.near; self.far[d] = c.far; self.exposure[d] = c.exposure; return;
-        }
-        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
-        self.dense_entities.push(e.index);
-        self.fov_y_deg.push(c.fov_y_deg);
-        self.near.push(c.near);
-        self.far.push(c.far);
-        self.exposure.push(c.exposure);
-    }
-    pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
-        self.sparse[e.index as usize] = NONE;
-        let last = self.dense_entities.len() - 1;
-        self.dense_entities.swap_remove(d);
-        self.fov_y_deg.swap_remove(d);
-        self.near.swap_remove(d);
-        self.far.swap_remove(d);
-        self.exposure.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
-        true
-    }
-}
+crate::define_soa_store!(CameraStore, Camera, {
+    fov_y_deg: f32,
+    near: f32,
+    far: f32,
+    exposure: f32,
+});
 
 // ------------------------------------------------------------------ Snapshot data (engine -> renderer)
 
@@ -529,30 +334,4 @@ impl Default for GlobalIllumination {
     }
 }
 
-#[derive(Default, Debug)]
-pub struct GlobalIlluminationStore {
-    pub sparse: Vec<u32>,
-    pub dense_entities: Vec<u32>,
-    pub data: Vec<GlobalIllumination>,
-}
-impl GlobalIlluminationStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn get(&self, e: Entity) -> Option<GlobalIllumination> { self.dense_of(e).map(|d| self.data[d]) }
-    pub fn insert(&mut self, e: Entity, g: GlobalIllumination) {
-        if let Some(d) = self.dense_of(e) { self.data[d] = g; return; }
-        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
-        self.dense_entities.push(e.index);
-        self.data.push(g);
-    }
-    pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
-        self.sparse[e.index as usize] = NONE;
-        let last = self.dense_entities.len() - 1;
-        self.dense_entities.swap_remove(d);
-        self.data.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
-        true
-    }
-}
+crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination);

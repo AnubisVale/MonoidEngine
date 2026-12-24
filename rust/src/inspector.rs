@@ -937,7 +937,114 @@ pub fn request_field_keyboard_edit(world: &mut World, id: FieldId) {
 const ROW_H: f32 = 36.0;
 const ROW_STEP: f32 = 41.0;
 
-pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity) -> Entity {
+// =========================================================================
+// Composable World-Space UI Widget Builders (matte PBR >= 0.78 roughness)
+// =========================================================================
+
+const UI_TEXT_WHITE: [f32; 4] = [0.95, 0.98, 1.0, 1.0];
+const UI_TEXT_SOFT: [f32; 4] = [0.92, 0.96, 1.0, 1.0];
+
+fn rect_fill(z_layer: f32, clips_children: bool) -> RectTransform {
+    RectTransform {
+        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
+        anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer, clips_children,
+    }
+}
+
+fn rect_inset(x_off: f32, x_pad: f32, z_layer: f32) -> RectTransform {
+    RectTransform {
+        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
+        anchored_pos: Vec2::new(x_off, 0.0), size_delta: Vec2::new(x_pad, 0.0),
+        z_layer, clips_children: false,
+    }
+}
+
+fn spawn_ui_node(world: &mut World, parent: Entity, name: Option<&str>, rect: RectTransform) -> Entity {
+    let e = world.spawn();
+    if let Some(n) = name { world.insert_name(e, n); }
+    world.insert_transform(e, Transform::default());
+    world.insert_rect(e, rect);
+    world.set_parent(e, parent).unwrap();
+    e
+}
+
+fn spawn_ui_box(world: &mut World, parent: Entity, name: Option<&str>, rect: RectTransform, img: UIImage) -> Entity {
+    let e = spawn_ui_node(world, parent, name, rect);
+    world.insert_ui_image(e, img);
+    e
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_ui_label(
+    world: &mut World,
+    parent: Entity,
+    rect: RectTransform,
+    text: impl Into<String>,
+    font_size: f32,
+    color: [f32; 4],
+    emissive: [f32; 3],
+    align: TextAlign,
+) -> Entity {
+    let e = spawn_ui_node(world, parent, None, rect);
+    world.insert_ui_text(e, UIText {
+        text: text.into(), font_size, color, emissive,
+        metallic: 0.05, roughness: 0.78, align,
+    });
+    e
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_ui_pill_btn(
+    world: &mut World,
+    parent: Entity,
+    rect: RectTransform,
+    color: [f32; 4],
+    emissive: [f32; 3],
+    border_color: [f32; 4],
+    corner_radius: f32,
+    border_width: f32,
+    action: UIButtonAction,
+    label: impl Into<String>,
+    font_size: f32,
+    label_emissive: [f32; 3],
+    align: TextAlign,
+    label_rect: RectTransform,
+) -> Entity {
+    let b = spawn_ui_box(world, parent, None, rect, UIImage {
+        color, emissive, border_color,
+        metallic: 0.08, roughness: 0.78, corner_radius, border_width,
+    });
+    world.insert_ui_button(b, UIButton { action, image_entity: b, base_color: color, base_emissive: emissive });
+    spawn_ui_label(world, b, label_rect, label, font_size, UI_TEXT_WHITE, label_emissive, align);
+    b
+}
+
+fn spawn_scroll_btn(world: &mut World, parent: Entity, label: &str, anchored_pos: Vec2, action: UIButtonAction) {
+    let col = [srgb_to_linear(0.10), srgb_to_linear(0.15), srgb_to_linear(0.24), 0.94];
+    let em = [0.08, 0.14, 0.24];
+    spawn_ui_pill_btn(
+        world, parent,
+        RectTransform {
+            anchor_min: Vec2::new(1.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 1.0),
+            anchored_pos, size_delta: Vec2::new(30.0, 30.0), z_layer: 1.0, clips_children: false,
+        },
+        col, em, [0.32, 0.45, 0.65, 0.90], 7.0, 1.5,
+        action, label, 19.0, [0.60, 0.80, 1.05], TextAlign::Center, rect_fill(1.0, false),
+    );
+}
+
+fn matte_pane_style() -> UIImage {
+    UIImage {
+        color: [0.016, 0.022, 0.034, 0.92],
+        emissive: [0.004, 0.007, 0.012],
+        border_color: [0.20, 0.28, 0.40, 0.90],
+        metallic: 0.08, roughness: 0.78, corner_radius: 16.0, border_width: 2.0,
+    }
+}
+
+/// Spawn the dual-pane, draggable, scrollable world-space Scene Inspector.
+/// Returns the Canvas entity.
+pub fn spawn_inspector_canvas(world: &mut World, initial_selection: Entity) -> Entity {
     let canvas_w = 880.0f32;
     let canvas_h = 820.0f32;
     let ppu = 400.0f32;
@@ -952,157 +1059,103 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity) -> Entity {
     world.insert_canvas(canvas, Canvas { width_px: canvas_w, height_px: canvas_h, pixels_per_unit: ppu });
 
     // Frosted dark anodized matte PBR backing panel (roughness 0.78 -> zero SSR smear)
-    let panel = world.spawn();
-    world.insert_name(panel, "Inspector Panel");
-    world.insert_transform(panel, Transform::default());
-    world.insert_rect(panel, RectTransform {
-        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-        anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 0.0, clips_children: true,
-    });
-    world.insert_ui_image(panel, UIImage {
+    let panel = spawn_ui_box(world, canvas, Some("Inspector Panel"), rect_fill(0.0, true), UIImage {
         color: [0.025, 0.032, 0.048, 0.92],
         emissive: [0.008, 0.012, 0.022],
         border_color: [0.28, 0.38, 0.54, 0.95],
         metallic: 0.08, roughness: 0.78, corner_radius: 24.0, border_width: 3.0,
     });
-    world.set_parent(panel, canvas).unwrap();
 
     // ---- Top Draggable Title Bar (UIDraggable -> moves Inspector Canvas in 3D space) ----
-    let title_bar = world.spawn();
-    world.insert_name(title_bar, "Inspector Title Bar");
-    world.insert_transform(title_bar, Transform::default());
-    world.insert_rect(title_bar, RectTransform {
-        anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
-        anchored_pos: Vec2::new(0.0, -10.0), size_delta: Vec2::new(-32.0, 38.0), z_layer: 1.0, clips_children: false,
-    });
-    world.insert_ui_image(title_bar, UIImage {
-        color: [0.035, 0.052, 0.082, 0.96],
-        emissive: [0.015, 0.028, 0.048],
-        border_color: [0.30, 0.45, 0.68, 0.90],
-        metallic: 0.08, roughness: 0.78, corner_radius: 12.0, border_width: 1.5,
-    });
+    let title_bar = spawn_ui_box(
+        world, panel, Some("Inspector Title Bar"),
+        RectTransform {
+            anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
+            anchored_pos: Vec2::new(0.0, -10.0), size_delta: Vec2::new(-32.0, 38.0), z_layer: 1.0, clips_children: false,
+        },
+        UIImage {
+            color: [0.035, 0.052, 0.082, 0.96],
+            emissive: [0.015, 0.028, 0.048],
+            border_color: [0.30, 0.45, 0.68, 0.90],
+            metallic: 0.08, roughness: 0.78, corner_radius: 12.0, border_width: 1.5,
+        },
+    );
     world.insert_ui_draggable(title_bar, crate::ui::UIDraggable {
-        target: canvas,
-        enabled: true,
-        face_camera: false,
-        damping: 0.0,
+        target: canvas, enabled: true, face_camera: false, damping: 0.0,
     });
-    world.set_parent(title_bar, panel).unwrap();
-
-    let title_txt = world.spawn();
-    world.insert_transform(title_txt, Transform::default());
-    world.insert_rect(title_txt, RectTransform {
-        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-        anchored_pos: Vec2::new(14.0, 0.0), size_delta: Vec2::new(-28.0, 0.0), z_layer: 1.0, clips_children: false,
-    });
-    world.insert_ui_text(title_txt, UIText {
-        text: ":::  SCENE INSPECTOR  (DRAG TO MOVE)".into(),
-        font_size: 19.0,
-        color: [0.85, 0.92, 1.0, 1.0],
-        emissive: [0.38, 0.58, 0.85],
-        metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
-    });
-    world.set_parent(title_txt, title_bar).unwrap();
+    // Subtle tactile grip pill centered near top of title bar
+    spawn_ui_box(
+        world, title_bar, None,
+        RectTransform {
+            anchor_min: Vec2::new(0.5, 1.0), anchor_max: Vec2::new(0.5, 1.0), pivot: Vec2::new(0.5, 1.0),
+            anchored_pos: Vec2::new(0.0, -4.0), size_delta: Vec2::new(56.0, 4.0), z_layer: 1.0, clips_children: false,
+        },
+        UIImage {
+            color: [0.35, 0.50, 0.72, 0.85], emissive: [0.18, 0.34, 0.56],
+            border_color: [0.0; 4], metallic: 0.08, roughness: 0.78, corner_radius: 2.0, border_width: 0.0,
+        },
+    );
+    spawn_ui_label(
+        world, title_bar, rect_inset(14.0, -28.0, 1.0),
+        ":::  SCENE INSPECTOR  (DRAG TO MOVE)", 19.0,
+        [0.85, 0.92, 1.0, 1.0], [0.38, 0.58, 0.85], TextAlign::Center,
+    );
 
     // ---- Left Pane: Hierarchy + Breadcrumb Focus Navigation + UIScrollView ----
-    let left_pane = world.spawn();
-    world.insert_name(left_pane, "Hierarchy Pane");
-    world.insert_transform(left_pane, Transform::default());
-    world.insert_rect(left_pane, RectTransform {
-        anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.44, 1.0), pivot: Vec2::new(0.0, 0.0),
-        anchored_pos: Vec2::new(16.0, 16.0), size_delta: Vec2::new(-22.0, -72.0), z_layer: 1.0, clips_children: true,
-    });
-    world.insert_ui_image(left_pane, UIImage {
-        color: [0.016, 0.022, 0.034, 0.92],
-        emissive: [0.004, 0.007, 0.012],
-        border_color: [0.20, 0.28, 0.40, 0.90],
-        metallic: 0.08, roughness: 0.78, corner_radius: 16.0, border_width: 2.0,
-    });
-    world.set_parent(left_pane, panel).unwrap();
+    let left_pane = spawn_ui_box(
+        world, panel, Some("Hierarchy Pane"),
+        RectTransform {
+            anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.44, 1.0), pivot: Vec2::new(0.0, 0.0),
+            anchored_pos: Vec2::new(16.0, 16.0), size_delta: Vec2::new(-22.0, -72.0), z_layer: 1.0, clips_children: true,
+        },
+        matte_pane_style(),
+    );
+    spawn_ui_label(
+        world, left_pane,
+        RectTransform {
+            anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 1.0),
+            anchored_pos: Vec2::new(12.0, -10.0), size_delta: Vec2::new(-96.0, 32.0), z_layer: 1.0, clips_children: false,
+        },
+        "HIERARCHY", 22.0, [0.90, 0.95, 1.0, 1.0], [0.55, 0.78, 1.05], TextAlign::Left,
+    );
+    spawn_scroll_btn(world, left_pane, "^", Vec2::new(-48.0, -10.0), UIButtonAction::InspectorScrollLeft(-1));
+    spawn_scroll_btn(world, left_pane, "v", Vec2::new(-12.0, -10.0), UIButtonAction::InspectorScrollLeft(1));
 
-    let lh = world.spawn();
-    world.insert_transform(lh, Transform::default());
-    world.insert_rect(lh, RectTransform {
-        anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 1.0),
-        anchored_pos: Vec2::new(12.0, -10.0), size_delta: Vec2::new(-96.0, 32.0), z_layer: 1.0, clips_children: false,
-    });
-    world.insert_ui_text(lh, UIText {
-        text: "HIERARCHY".into(), font_size: 22.0,
-        color: [0.90, 0.95, 1.0, 1.0], emissive: [0.55, 0.78, 1.05],
-        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
-    });
-    world.set_parent(lh, left_pane).unwrap();
-
-    spawn_small_btn(world, left_pane, "^", Vec2::new(-48.0, -10.0), UIButtonAction::InspectorScrollLeft(-1));
-    spawn_small_btn(world, left_pane, "v", Vec2::new(-12.0, -10.0), UIButtonAction::InspectorScrollLeft(1));
-
-    // Breadcrumb focus bar (Root > Ancestor > ... + < Out)
-    let breadcrumb_bar = world.spawn();
-    world.insert_name(breadcrumb_bar, "Breadcrumb Bar");
-    world.insert_transform(breadcrumb_bar, Transform::default());
-    world.insert_rect(breadcrumb_bar, RectTransform {
+    let breadcrumb_bar = spawn_ui_node(world, left_pane, Some("Breadcrumb Bar"), RectTransform {
         anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
         anchored_pos: Vec2::new(0.0, -46.0), size_delta: Vec2::new(-16.0, 30.0), z_layer: 1.0, clips_children: true,
     });
-    world.set_parent(breadcrumb_bar, left_pane).unwrap();
-
-    let left_list = world.spawn();
-    world.insert_name(left_list, "Hierarchy ScrollView");
-    world.insert_transform(left_list, Transform::default());
-    world.insert_rect(left_list, RectTransform {
+    let left_list = spawn_ui_node(world, left_pane, Some("Hierarchy ScrollView"), RectTransform {
         anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 0.0),
         anchored_pos: Vec2::new(0.0, 10.0), size_delta: Vec2::new(-16.0, -92.0), z_layer: 1.0, clips_children: true,
     });
-    world.insert_ui_scroll_view(left_list, crate::ui::UIScrollView {
-        viewport_height: 640.0,
-        ..Default::default()
-    });
-    world.set_parent(left_list, left_pane).unwrap();
+    world.insert_ui_scroll_view(left_list, crate::ui::UIScrollView { viewport_height: 640.0, ..Default::default() });
 
     // ---- Right Pane: Selected Entity Properties + UIScrollView ----
-    let right_pane = world.spawn();
-    world.insert_name(right_pane, "Properties Pane");
-    world.insert_transform(right_pane, Transform::default());
-    world.insert_rect(right_pane, RectTransform {
-        anchor_min: Vec2::new(0.44, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 0.0),
-        anchored_pos: Vec2::new(8.0, 16.0), size_delta: Vec2::new(-24.0, -72.0), z_layer: 1.0, clips_children: true,
-    });
-    world.insert_ui_image(right_pane, UIImage {
-        color: [0.016, 0.022, 0.034, 0.92],
-        emissive: [0.004, 0.007, 0.012],
-        border_color: [0.20, 0.28, 0.40, 0.90],
-        metallic: 0.08, roughness: 0.78, corner_radius: 16.0, border_width: 2.0,
-    });
-    world.set_parent(right_pane, panel).unwrap();
+    let right_pane = spawn_ui_box(
+        world, panel, Some("Properties Pane"),
+        RectTransform {
+            anchor_min: Vec2::new(0.44, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 0.0),
+            anchored_pos: Vec2::new(8.0, 16.0), size_delta: Vec2::new(-24.0, -72.0), z_layer: 1.0, clips_children: true,
+        },
+        matte_pane_style(),
+    );
+    let rh = spawn_ui_label(
+        world, right_pane,
+        RectTransform {
+            anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 1.0),
+            anchored_pos: Vec2::new(12.0, -10.0), size_delta: Vec2::new(-96.0, 32.0), z_layer: 1.0, clips_children: false,
+        },
+        "INSPECTOR", 22.0, UI_TEXT_SOFT, [0.65, 0.85, 1.10], TextAlign::Left,
+    );
+    spawn_scroll_btn(world, right_pane, "^", Vec2::new(-48.0, -10.0), UIButtonAction::InspectorScrollRight(-1));
+    spawn_scroll_btn(world, right_pane, "v", Vec2::new(-12.0, -10.0), UIButtonAction::InspectorScrollRight(1));
 
-    let rh = world.spawn();
-    world.insert_transform(rh, Transform::default());
-    world.insert_rect(rh, RectTransform {
-        anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 1.0),
-        anchored_pos: Vec2::new(12.0, -10.0), size_delta: Vec2::new(-96.0, 32.0), z_layer: 1.0, clips_children: false,
-    });
-    world.insert_ui_text(rh, UIText {
-        text: "INSPECTOR".into(), font_size: 22.0,
-        color: [0.92, 0.96, 1.0, 1.0], emissive: [0.65, 0.85, 1.10],
-        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
-    });
-    world.set_parent(rh, right_pane).unwrap();
-
-    spawn_small_btn(world, right_pane, "^", Vec2::new(-48.0, -10.0), UIButtonAction::InspectorScrollRight(-1));
-    spawn_small_btn(world, right_pane, "v", Vec2::new(-12.0, -10.0), UIButtonAction::InspectorScrollRight(1));
-
-    let right_list = world.spawn();
-    world.insert_name(right_list, "Properties ScrollView");
-    world.insert_transform(right_list, Transform::default());
-    world.insert_rect(right_list, RectTransform {
+    let right_list = spawn_ui_node(world, right_pane, Some("Properties ScrollView"), RectTransform {
         anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 0.0),
-        anchored_pos: Vec2::new(0.0, 10.0), size_delta: Vec2::new(-16.0, -58.0), z_layer: 1.0, clips_children: true,
+        anchored_pos: Vec2::new(0.0, 10.0), size_delta: Vec2::new(-16.0, -60.0), z_layer: 1.0, clips_children: true,
     });
-    world.insert_ui_scroll_view(right_list, crate::ui::UIScrollView {
-        viewport_height: 674.0,
-        ..Default::default()
-    });
-    world.set_parent(right_list, right_pane).unwrap();
+    world.insert_ui_scroll_view(right_list, crate::ui::UIScrollView { viewport_height: 670.0, ..Default::default() });
 
     world.inspector.canvas = canvas;
     world.inspector.title_bar = title_bar;
@@ -1110,7 +1163,7 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity) -> Entity {
     world.inspector.left_list = left_list;
     world.inspector.right_list = right_list;
     world.inspector.right_title_text = rh;
-    world.inspector.selected_entity = Some(main_cube);
+    world.inspector.selected_entity = Some(initial_selection);
     world.inspector.focus_root = None;
     world.inspector.collapsed.insert(canvas);
     world.inspector.dirty = true;
@@ -1119,105 +1172,42 @@ pub fn spawn_inspector_canvas(world: &mut World, main_cube: Entity) -> Entity {
     canvas
 }
 
-fn spawn_small_btn(world: &mut World, parent: Entity, label: &str, pos: Vec2, action: UIButtonAction) {
-    let b = world.spawn();
-    world.insert_transform(b, Transform::default());
-    world.insert_rect(b, RectTransform {
-        anchor_min: Vec2::new(1.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 1.0),
-        anchored_pos: pos, size_delta: Vec2::new(30.0, 30.0), z_layer: 2.0, clips_children: false,
-    });
-    let col = [srgb_to_linear(0.14), srgb_to_linear(0.19), srgb_to_linear(0.28), 0.96];
-    let em = [0.16, 0.24, 0.38];
-    world.insert_ui_image(b, UIImage {
-        color: col, emissive: em, border_color: [0.40, 0.54, 0.76, 0.95],
-        metallic: 0.10, roughness: 0.78, corner_radius: 8.0, border_width: 1.5,
-    });
-    world.insert_ui_button(b, UIButton { action, image_entity: b, base_color: col, base_emissive: em });
-    world.set_parent(b, parent).unwrap();
-
-    let t = world.spawn();
-    world.insert_transform(t, Transform::default());
-    world.insert_rect(t, RectTransform {
-        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-        anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-    });
-    world.insert_ui_text(t, UIText {
-        text: label.into(), font_size: 19.0,
-        color: [0.95, 0.98, 1.0, 1.0], emissive: [0.60, 0.80, 1.05],
-        metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
-    });
-    world.set_parent(t, b).unwrap();
-}
-
 enum RightRow {
     CompHeader { kind: ComponentKind, collapsed: bool },
     Field(FieldDescriptor),
 }
 
-/// Rebuild dynamic Inspector rows + breadcrumb bar when hierarchy / collapse / focus / selection changes.
-pub fn rebuild_inspector_ui(world: &mut World) {
-    if world.inspector.canvas.is_null() || !world.entities.is_alive(world.inspector.canvas) {
-        return;
+fn sync_scroll_content_height(world: &mut World, scroll_entity: Entity, row_count: usize) {
+    if let Some(sd) = world.ui_scroll_views.dense_of(scroll_entity) {
+        world.ui_scroll_views.content_height[sd] = row_count as f32 * ROW_STEP;
+        let max_s = world.ui_scroll_views.max_scroll_at(sd);
+        world.ui_scroll_views.scroll_y[sd] = world.ui_scroll_views.scroll_y[sd].clamp(0.0, max_s);
     }
+}
 
-    // Clear previous dynamic rows cleanly (zero entity leaks)
-    let old_bc = std::mem::take(&mut world.inspector.dynamic_breadcrumbs);
-    for e in old_bc { world.despawn_recursive(e); }
-    let old_left = std::mem::take(&mut world.inspector.dynamic_left);
-    for e in old_left { world.despawn_recursive(e); }
-    let old_right = std::mem::take(&mut world.inspector.dynamic_right);
-    for e in old_right { world.despawn_recursive(e); }
-    world.inspector.live_field_texts.clear();
-
-    // Auto-clear focus_root if that entity was despawned
-    if let Some(f) = world.inspector.focus_root {
-        if !world.entities.is_alive(f) {
-            world.inspector.focus_root = None;
-        }
-    }
-
-    // ---- Build Breadcrumb Bar (Root > Ancestor > ... + < Out) ----
+fn rebuild_breadcrumb_bar(world: &mut World) {
     let bc_bar = world.inspector.breadcrumb_bar;
     let mut new_bc = Vec::new();
     if !bc_bar.is_null() && world.entities.is_alive(bc_bar) {
         let chain = focus_breadcrumb_chain(world);
         let mut cursor_x = 0.0f32;
 
-        // "< Out" pill when focused inside a subtree
         if !chain.is_empty() {
             let out_w = 56.0f32;
-            let ob = world.spawn();
-            world.insert_transform(ob, Transform::default());
-            world.insert_rect(ob, RectTransform {
-                anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.0, 1.0), pivot: Vec2::new(0.0, 0.5),
-                anchored_pos: Vec2::new(cursor_x, 0.0), size_delta: Vec2::new(out_w, 0.0), z_layer: 1.0, clips_children: false,
-            });
             let col = [srgb_to_linear(0.18), srgb_to_linear(0.24), srgb_to_linear(0.36), 0.96];
-            let em = [0.14, 0.28, 0.48];
-            world.insert_ui_image(ob, UIImage {
-                color: col, emissive: em, border_color: [0.40, 0.65, 0.92, 0.95],
-                metallic: 0.08, roughness: 0.78, corner_radius: 6.0, border_width: 1.2,
-            });
-            world.insert_ui_button(ob, UIButton { action: UIButtonAction::InspectorFocusOut, image_entity: ob, base_color: col, base_emissive: em });
-            world.set_parent(ob, bc_bar).unwrap();
+            let ob = spawn_ui_pill_btn(
+                world, bc_bar,
+                RectTransform {
+                    anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.0, 1.0), pivot: Vec2::new(0.0, 0.5),
+                    anchored_pos: Vec2::new(cursor_x, 0.0), size_delta: Vec2::new(out_w, 0.0), z_layer: 1.0, clips_children: false,
+                },
+                col, [0.14, 0.28, 0.48], [0.40, 0.65, 0.92, 0.95], 6.0, 1.2,
+                UIButtonAction::InspectorFocusOut, "< Out", 16.0, [0.55, 0.85, 1.1], TextAlign::Center, rect_fill(1.0, false),
+            );
             new_bc.push(ob);
-
-            let ot = world.spawn();
-            world.insert_transform(ot, Transform::default());
-            world.insert_rect(ot, RectTransform {
-                anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-                anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-            });
-            world.insert_ui_text(ot, UIText {
-                text: "< Out".into(), font_size: 16.0,
-                color: [0.95, 0.98, 1.0, 1.0], emissive: [0.55, 0.85, 1.1],
-                metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
-            });
-            world.set_parent(ot, ob).unwrap();
             cursor_x += out_w + 6.0;
         }
 
-        // Clickable "Root" pill + up to 2 most-recent ancestors
         let mut crumbs: Vec<(Option<Entity>, String)> = vec![(None, "Root".into())];
         let start = chain.len().saturating_sub(2);
         for &anc in &chain[start..] {
@@ -1225,193 +1215,110 @@ pub fn rebuild_inspector_ui(world: &mut World) {
             if n.len() > 10 { n.truncate(10); }
             crumbs.push((Some(anc), format!("> {n}")));
         }
-        for (idx, (target, text)) in crumbs.into_iter().enumerate() {
-            let pill_w = (text.len() as f32 * 10.5 + 14.0).clamp(48.0, 128.0);
-            let is_active = target == world.inspector.focus_root;
-            let pb = world.spawn();
-            world.insert_transform(pb, Transform::default());
-            world.insert_rect(pb, RectTransform {
-                anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.0, 1.0), pivot: Vec2::new(0.0, 0.5),
-                anchored_pos: Vec2::new(cursor_x, 0.0), size_delta: Vec2::new(pill_w, 0.0), z_layer: 1.0, clips_children: false,
-            });
-            let (col, em) = if is_active {
-                ([srgb_to_linear(0.12), srgb_to_linear(0.28), srgb_to_linear(0.42), 0.96], [0.16, 0.42, 0.68])
-            } else {
-                ([srgb_to_linear(0.07), srgb_to_linear(0.10), srgb_to_linear(0.16), 0.92], [0.04, 0.08, 0.14])
-            };
-            world.insert_ui_image(pb, UIImage {
-                color: col, emissive: em, border_color: [0.30, 0.48, 0.72, 0.90],
-                metallic: 0.08, roughness: 0.78, corner_radius: 6.0, border_width: 1.0,
-            });
-            world.insert_ui_button(pb, UIButton { action: UIButtonAction::InspectorFocus(target), image_entity: pb, base_color: col, base_emissive: em });
-            world.set_parent(pb, bc_bar).unwrap();
-            new_bc.push(pb);
 
-            let pt = world.spawn();
-            world.insert_transform(pt, Transform::default());
-            world.insert_rect(pt, RectTransform {
-                anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-                anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-            });
-            world.insert_ui_text(pt, UIText {
-                text, font_size: 16.0,
-                color: [0.92, 0.96, 1.0, 1.0],
-                emissive: if is_active { [0.60, 0.90, 1.15] } else { [0.35, 0.50, 0.70] },
-                metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
-            });
-            world.set_parent(pt, pb).unwrap();
+        for (idx, (target, text)) in crumbs.into_iter().enumerate() {
+            let is_active = target == world.inspector.focus_root;
+            let pill_w = (text.len() as f32 * 9.5 + 18.0).clamp(52.0, 130.0);
+            let (col, em, bcol, lbl_em) = if is_active {
+                ([srgb_to_linear(0.14), srgb_to_linear(0.30), srgb_to_linear(0.45), 0.96],
+                 [0.16, 0.44, 0.72], [0.45, 0.80, 1.0, 1.0], [0.60, 0.90, 1.15])
+            } else {
+                ([srgb_to_linear(0.07), srgb_to_linear(0.10), srgb_to_linear(0.16), 0.92],
+                 [0.04, 0.08, 0.14], [0.24, 0.34, 0.48, 0.85], [0.35, 0.50, 0.70])
+            };
+            let pb = spawn_ui_pill_btn(
+                world, bc_bar,
+                RectTransform {
+                    anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.0, 1.0), pivot: Vec2::new(0.0, 0.5),
+                    anchored_pos: Vec2::new(cursor_x, 0.0), size_delta: Vec2::new(pill_w, 0.0), z_layer: 1.0, clips_children: false,
+                },
+                col, em, bcol, 6.0, if is_active { 1.5 } else { 1.0 },
+                UIButtonAction::InspectorFocus(target), text, 16.0, lbl_em, TextAlign::Center, rect_fill(1.0, false),
+            );
+            new_bc.push(pb);
             cursor_x += pill_w + 5.0;
             if idx >= 2 { break; }
         }
     }
     world.inspector.dynamic_breadcrumbs = new_bc;
+}
 
-    // ---- Build Left Pane (Hierarchy, all rows smoothly scrollable via UIScrollView) ----
+fn rebuild_hierarchy_rows(world: &mut World) {
     let rows = build_visible_hierarchy(world);
     let left_list = world.inspector.left_list;
     let selected = world.inspector.selected_entity;
     let mut new_left = Vec::with_capacity(rows.len());
 
-    if let Some(sd) = world.ui_scroll_views.dense_of(left_list) {
-        let content_h = rows.len() as f32 * ROW_STEP;
-        world.ui_scroll_views.content_height[sd] = content_h;
-        let max_s = world.ui_scroll_views.max_scroll_at(sd);
-        world.ui_scroll_views.scroll_y[sd] = world.ui_scroll_views.scroll_y[sd].clamp(0.0, max_s);
-    }
+    sync_scroll_content_height(world, left_list, rows.len());
 
     for (vis_i, &(e, depth, has_kids)) in rows.iter().enumerate() {
         let y = -(vis_i as f32) * ROW_STEP;
         let indent = (depth as f32 * 16.0).min(96.0);
         let is_sel = selected == Some(e);
 
-        let row = world.spawn();
-        world.insert_transform(row, Transform::default());
-        world.insert_rect(row, RectTransform {
+        let row = spawn_ui_node(world, left_list, None, RectTransform {
             anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
             anchored_pos: Vec2::new(-4.0, y), size_delta: Vec2::new(-8.0, ROW_H), z_layer: 1.0, clips_children: false,
         });
-        world.set_parent(row, left_list).unwrap();
         new_left.push(row);
 
         let mut text_x = indent;
         if has_kids {
             let is_col = world.inspector.collapsed.contains(&e);
-            let tb = world.spawn();
-            world.insert_transform(tb, Transform::default());
-            world.insert_rect(tb, RectTransform {
-                anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.0, 1.0), pivot: Vec2::new(0.0, 0.5),
-                anchored_pos: Vec2::new(text_x, 0.0), size_delta: Vec2::new(30.0, 0.0), z_layer: 1.0, clips_children: false,
-            });
-            let col = [srgb_to_linear(0.10), srgb_to_linear(0.14), srgb_to_linear(0.22), 0.94];
-            let em = [0.08, 0.14, 0.24];
-            world.insert_ui_image(tb, UIImage {
-                color: col, emissive: em, border_color: [0.30, 0.42, 0.62, 0.90],
-                metallic: 0.10, roughness: 0.78, corner_radius: 7.0, border_width: 1.5,
-            });
-            world.insert_ui_button(tb, UIButton {
-                action: UIButtonAction::InspectorToggleCollapse(e),
-                image_entity: tb, base_color: col, base_emissive: em,
-            });
-            world.set_parent(tb, row).unwrap();
-
-            let tt = world.spawn();
-            world.insert_transform(tt, Transform::default());
-            world.insert_rect(tt, RectTransform {
-                anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-                anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-            });
-            world.insert_ui_text(tt, UIText {
-                text: if is_col { ">".into() } else { "v".into() },
-                font_size: 18.0, color: [0.95, 0.98, 1.0, 1.0], emissive: [0.55, 0.85, 1.1],
-                metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
-            });
-            world.set_parent(tt, tb).unwrap();
+            spawn_ui_pill_btn(
+                world, row,
+                RectTransform {
+                    anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.0, 1.0), pivot: Vec2::new(0.0, 0.5),
+                    anchored_pos: Vec2::new(text_x, 0.0), size_delta: Vec2::new(30.0, 0.0), z_layer: 1.0, clips_children: false,
+                },
+                [srgb_to_linear(0.10), srgb_to_linear(0.14), srgb_to_linear(0.22), 0.94],
+                [0.08, 0.14, 0.24], [0.30, 0.42, 0.62, 0.90], 7.0, 1.5,
+                UIButtonAction::InspectorToggleCollapse(e),
+                if is_col { ">" } else { "v" }, 18.0, [0.55, 0.85, 1.1], TextAlign::Center, rect_fill(1.0, false),
+            );
             text_x += 34.0;
         }
 
-        // Reserve right-side Focus-In button ("In") on entities with children
         let right_pad = if has_kids { 38.0 } else { 0.0 };
-
-        // Selectable entity pill
-        let sb = world.spawn();
-        world.insert_transform(sb, Transform::default());
-        world.insert_rect(sb, RectTransform {
-            anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 0.5),
-            anchored_pos: Vec2::new(text_x, 0.0), size_delta: Vec2::new(-(text_x + right_pad), 0.0), z_layer: 1.0, clips_children: false,
-        });
-        let (col, em, bcol) = if is_sel {
+        let (col, em, bcol, lbl_em) = if is_sel {
             ([srgb_to_linear(0.14), srgb_to_linear(0.32), srgb_to_linear(0.46), 0.96],
-             [0.18, 0.52, 0.82],
-             [0.45, 0.85, 1.0, 1.0])
+             [0.18, 0.52, 0.82], [0.45, 0.85, 1.0, 1.0], [0.70, 0.95, 1.20])
         } else {
             ([srgb_to_linear(0.07), srgb_to_linear(0.09), srgb_to_linear(0.14), 0.90],
-             [0.03, 0.05, 0.08],
-             [0.22, 0.28, 0.38, 0.80])
+             [0.03, 0.05, 0.08], [0.22, 0.28, 0.38, 0.80], [0.35, 0.45, 0.62])
         };
-        world.insert_ui_image(sb, UIImage {
-            color: col, emissive: em, border_color: bcol,
-            metallic: 0.08, roughness: 0.78, corner_radius: 8.0, border_width: if is_sel { 2.0 } else { 1.0 },
-        });
-        world.insert_ui_button(sb, UIButton {
-            action: UIButtonAction::InspectorSelect(e),
-            image_entity: sb, base_color: col, base_emissive: em,
-        });
-        world.set_parent(sb, row).unwrap();
-
-        let st = world.spawn();
-        world.insert_transform(st, Transform::default());
-        world.insert_rect(st, RectTransform {
-            anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-            anchored_pos: Vec2::new(6.0, 0.0), size_delta: Vec2::new(-12.0, 0.0), z_layer: 1.0, clips_children: false,
-        });
         let mut label = world.names.display_name(e);
         if label.len() > 15 { label.truncate(15); }
-        world.insert_ui_text(st, UIText {
-            text: label, font_size: 18.0,
-            color: [0.92, 0.96, 1.0, 1.0],
-            emissive: if is_sel { [0.70, 0.95, 1.20] } else { [0.35, 0.45, 0.62] },
-            metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
-        });
-        world.set_parent(st, sb).unwrap();
+        spawn_ui_pill_btn(
+            world, row,
+            RectTransform {
+                anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.0, 0.5),
+                anchored_pos: Vec2::new(text_x, 0.0), size_delta: Vec2::new(-(text_x + right_pad), 0.0), z_layer: 1.0, clips_children: false,
+            },
+            col, em, bcol, 8.0, if is_sel { 2.0 } else { 1.0 },
+            UIButtonAction::InspectorSelect(e), label, 18.0, lbl_em, TextAlign::Left, rect_inset(6.0, -12.0, 1.0),
+        );
 
         if has_kids {
-            let fb = world.spawn();
-            world.insert_transform(fb, Transform::default());
-            world.insert_rect(fb, RectTransform {
-                anchor_min: Vec2::new(1.0, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 0.5),
-                anchored_pos: Vec2::ZERO, size_delta: Vec2::new(34.0, 0.0), z_layer: 1.0, clips_children: false,
-            });
-            let fcol = [srgb_to_linear(0.11), srgb_to_linear(0.20), srgb_to_linear(0.32), 0.95];
-            let fem = [0.10, 0.24, 0.44];
-            world.insert_ui_image(fb, UIImage {
-                color: fcol, emissive: fem, border_color: [0.35, 0.58, 0.85, 0.90],
-                metallic: 0.08, roughness: 0.78, corner_radius: 7.0, border_width: 1.2,
-            });
-            world.insert_ui_button(fb, UIButton {
-                action: UIButtonAction::InspectorFocus(Some(e)),
-                image_entity: fb, base_color: fcol, base_emissive: fem,
-            });
-            world.set_parent(fb, row).unwrap();
-
-            let ft = world.spawn();
-            world.insert_transform(ft, Transform::default());
-            world.insert_rect(ft, RectTransform {
-                anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-                anchored_pos: Vec2::ZERO, size_delta: Vec2::ZERO, z_layer: 1.0, clips_children: false,
-            });
-            world.insert_ui_text(ft, UIText {
-                text: ">>".into(), font_size: 16.0,
-                color: [0.95, 0.98, 1.0, 1.0], emissive: [0.55, 0.85, 1.1],
-                metallic: 0.05, roughness: 0.78, align: TextAlign::Center,
-            });
-            world.set_parent(ft, fb).unwrap();
+            spawn_ui_pill_btn(
+                world, row,
+                RectTransform {
+                    anchor_min: Vec2::new(1.0, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 0.5),
+                    anchored_pos: Vec2::ZERO, size_delta: Vec2::new(34.0, 0.0), z_layer: 1.0, clips_children: false,
+                },
+                [srgb_to_linear(0.11), srgb_to_linear(0.20), srgb_to_linear(0.32), 0.95],
+                [0.10, 0.24, 0.44], [0.35, 0.58, 0.85, 0.90], 7.0, 1.2,
+                UIButtonAction::InspectorFocus(Some(e)), ">>", 16.0, [0.55, 0.85, 1.1], TextAlign::Center, rect_fill(1.0, false),
+            );
         }
     }
     world.inspector.dynamic_left = new_left;
+}
 
-    // ---- Build Right Pane (All Components & Fields of Selected Entity, scrollable via UIScrollView) ----
+fn rebuild_property_rows(world: &mut World) {
     let right_list = world.inspector.right_list;
     let right_title = world.inspector.right_title_text;
+    let selected = world.inspector.selected_entity;
     let mut new_right = Vec::new();
 
     if let Some(sel) = selected.filter(|&e| world.entities.is_alive(e)) {
@@ -1426,119 +1333,73 @@ pub fn rebuild_inspector_ui(world: &mut World) {
             let collapsed = world.inspector.collapsed_components.contains(&(sel, c.kind));
             flat.push(RightRow::CompHeader { kind: c.kind, collapsed });
             if !collapsed {
-                for f in c.fields {
-                    flat.push(RightRow::Field(f));
-                }
+                for f in c.fields { flat.push(RightRow::Field(f)); }
             }
         }
-
-        if let Some(sd) = world.ui_scroll_views.dense_of(right_list) {
-            let content_h = flat.len() as f32 * ROW_STEP;
-            world.ui_scroll_views.content_height[sd] = content_h;
-            let max_s = world.ui_scroll_views.max_scroll_at(sd);
-            world.ui_scroll_views.scroll_y[sd] = world.ui_scroll_views.scroll_y[sd].clamp(0.0, max_s);
-        }
+        sync_scroll_content_height(world, right_list, flat.len());
 
         for (vis_i, item) in flat.iter().enumerate() {
             let y = -(vis_i as f32) * ROW_STEP;
             match item {
                 RightRow::CompHeader { kind, collapsed } => {
-                    let hb = world.spawn();
-                    world.insert_transform(hb, Transform::default());
-                    world.insert_rect(hb, RectTransform {
-                        anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
-                        anchored_pos: Vec2::new(-4.0, y), size_delta: Vec2::new(-8.0, ROW_H), z_layer: 1.0, clips_children: false,
-                    });
-                    let col = [srgb_to_linear(0.11), srgb_to_linear(0.16), srgb_to_linear(0.26), 0.96];
-                    let em = [0.10, 0.22, 0.36];
-                    world.insert_ui_image(hb, UIImage {
-                        color: col, emissive: em, border_color: [0.32, 0.48, 0.72, 0.95],
-                        metallic: 0.08, roughness: 0.78, corner_radius: 8.0, border_width: 1.5,
-                    });
-                    world.insert_ui_button(hb, UIButton {
-                        action: UIButtonAction::InspectorToggleComponent(sel, *kind as u8),
-                        image_entity: hb, base_color: col, base_emissive: em,
-                    });
-                    world.set_parent(hb, right_list).unwrap();
-                    new_right.push(hb);
-
-                    let ht = world.spawn();
-                    world.insert_transform(ht, Transform::default());
-                    world.insert_rect(ht, RectTransform {
-                        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-                        anchored_pos: Vec2::new(8.0, 0.0), size_delta: Vec2::new(-16.0, 0.0), z_layer: 1.0, clips_children: false,
-                    });
                     let prefix = if *collapsed { ">" } else { "v" };
-                    world.insert_ui_text(ht, UIText {
-                        text: format!("[{prefix}] {}", kind.name()),
-                        font_size: 19.0, color: [0.92, 0.96, 1.0, 1.0], emissive: [0.55, 0.80, 1.05],
-                        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
-                    });
-                    world.set_parent(ht, hb).unwrap();
+                    let hb = spawn_ui_pill_btn(
+                        world, right_list,
+                        RectTransform {
+                            anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
+                            anchored_pos: Vec2::new(-4.0, y), size_delta: Vec2::new(-8.0, ROW_H), z_layer: 1.0, clips_children: false,
+                        },
+                        [srgb_to_linear(0.11), srgb_to_linear(0.15), srgb_to_linear(0.24), 0.95],
+                        [0.08, 0.14, 0.24], [0.30, 0.44, 0.68, 0.90], 8.0, 1.5,
+                        UIButtonAction::InspectorToggleComponent(sel, *kind as u8),
+                        format!("[{prefix}] {}", kind.name()), 19.0, [0.55, 0.80, 1.05], TextAlign::Left, rect_inset(10.0, -20.0, 1.0),
+                    );
+                    new_right.push(hb);
                 }
                 RightRow::Field(f) => {
-                    let row = world.spawn();
-                    world.insert_transform(row, Transform::default());
-                    world.insert_rect(row, RectTransform {
+                    let row = spawn_ui_node(world, right_list, None, RectTransform {
                         anchor_min: Vec2::new(0.0, 1.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(0.5, 1.0),
                         anchored_pos: Vec2::new(-4.0, y), size_delta: Vec2::new(-8.0, ROW_H), z_layer: 1.0, clips_children: false,
                     });
-                    world.set_parent(row, right_list).unwrap();
                     new_right.push(row);
 
-                    let lbl = world.spawn();
-                    world.insert_transform(lbl, Transform::default());
-                    world.insert_rect(lbl, RectTransform {
-                        anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.48, 1.0), pivot: Vec2::new(0.0, 0.5),
-                        anchored_pos: Vec2::new(12.0, 0.0), size_delta: Vec2::new(-12.0, 0.0), z_layer: 1.0, clips_children: false,
-                    });
-                    world.insert_ui_text(lbl, UIText {
-                        text: f.name.into(), font_size: 18.0,
-                        color: [0.80, 0.86, 0.95, 1.0], emissive: [0.32, 0.42, 0.58],
-                        metallic: 0.05, roughness: 0.78, align: TextAlign::Left,
-                    });
-                    world.set_parent(lbl, row).unwrap();
+                    spawn_ui_label(
+                        world, row,
+                        RectTransform {
+                            anchor_min: Vec2::new(0.0, 0.0), anchor_max: Vec2::new(0.48, 1.0), pivot: Vec2::new(0.0, 0.5),
+                            anchored_pos: Vec2::new(12.0, 0.0), size_delta: Vec2::new(-12.0, 0.0), z_layer: 1.0, clips_children: false,
+                        },
+                        f.name, 18.0, [0.80, 0.86, 0.95, 1.0], [0.32, 0.42, 0.58], TextAlign::Left,
+                    );
 
-                    let pill = world.spawn();
-                    world.insert_transform(pill, Transform::default());
-                    world.insert_rect(pill, RectTransform {
-                        anchor_min: Vec2::new(0.50, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 0.5),
-                        anchored_pos: Vec2::new(-4.0, 0.0), size_delta: Vec2::new(-8.0, -4.0), z_layer: 2.0, clips_children: false,
-                    });
-                    let (col, em, bcol) = if f.editable {
+                    let (col, em, bcol, val_em) = if f.editable {
                         ([srgb_to_linear(0.06), srgb_to_linear(0.11), srgb_to_linear(0.18), 0.96],
-                         [0.06, 0.18, 0.30],
-                         [0.32, 0.62, 0.92, 0.95])
+                         [0.06, 0.18, 0.30], [0.32, 0.62, 0.92, 0.95], [0.45, 0.85, 1.15])
                     } else {
                         ([srgb_to_linear(0.05), srgb_to_linear(0.06), srgb_to_linear(0.09), 0.88],
-                         [0.02, 0.02, 0.03],
-                         [0.20, 0.22, 0.28, 0.70])
+                         [0.02, 0.02, 0.03], [0.20, 0.22, 0.28, 0.70], [0.35, 0.38, 0.44])
                     };
-                    world.insert_ui_image(pill, UIImage {
-                        color: col, emissive: em, border_color: bcol,
-                        metallic: 0.08, roughness: 0.78, corner_radius: 8.0, border_width: 1.5,
-                    });
+                    let pill = spawn_ui_box(
+                        world, row, None,
+                        RectTransform {
+                            anchor_min: Vec2::new(0.50, 0.0), anchor_max: Vec2::new(1.0, 1.0), pivot: Vec2::new(1.0, 0.5),
+                            anchored_pos: Vec2::new(-4.0, 0.0), size_delta: Vec2::new(-8.0, -4.0), z_layer: 2.0, clips_children: false,
+                        },
+                        UIImage {
+                            color: col, emissive: em, border_color: bcol,
+                            metallic: 0.08, roughness: 0.78, corner_radius: 8.0, border_width: 1.5,
+                        },
+                    );
                     if f.editable {
                         world.insert_ui_button(pill, UIButton {
                             action: UIButtonAction::InspectorEditField(f.id.entity, f.id.component as u8, f.id.field_idx),
                             image_entity: pill, base_color: col, base_emissive: em,
                         });
                     }
-                    world.set_parent(pill, row).unwrap();
-
-                    let vt = world.spawn();
-                    world.insert_transform(vt, Transform::default());
-                    world.insert_rect(vt, RectTransform {
-                        anchor_min: Vec2::ZERO, anchor_max: Vec2::ONE, pivot: Vec2::splat(0.5),
-                        anchored_pos: Vec2::new(-8.0, 0.0), size_delta: Vec2::new(-16.0, 0.0), z_layer: 1.0, clips_children: false,
-                    });
-                    world.insert_ui_text(vt, UIText {
-                        text: f.value.format(), font_size: 18.0,
-                        color: [0.95, 0.98, 1.0, 1.0],
-                        emissive: if f.editable { [0.45, 0.85, 1.15] } else { [0.35, 0.38, 0.44] },
-                        metallic: 0.05, roughness: 0.78, align: TextAlign::Right,
-                    });
-                    world.set_parent(vt, pill).unwrap();
+                    let vt = spawn_ui_label(
+                        world, pill, rect_inset(-8.0, -16.0, 1.0),
+                        f.value.format(), 18.0, UI_TEXT_WHITE, val_em, TextAlign::Right,
+                    );
                     world.inspector.live_field_texts.push((f.id, vt, f.value));
                 }
             }
@@ -1546,8 +1407,28 @@ pub fn rebuild_inspector_ui(world: &mut World) {
     } else if let Some(td) = world.ui_texts.dense_of(right_title) {
         world.ui_texts.text[td] = "NO SELECTION".into();
     }
-
     world.inspector.dynamic_right = new_right;
+}
+
+/// Rebuild dynamic Inspector rows + breadcrumb bar when hierarchy / collapse / focus / selection changes.
+pub fn rebuild_inspector_ui(world: &mut World) {
+    if world.inspector.canvas.is_null() || !world.entities.is_alive(world.inspector.canvas) {
+        return;
+    }
+
+    for e in std::mem::take(&mut world.inspector.dynamic_breadcrumbs) { world.despawn_recursive(e); }
+    for e in std::mem::take(&mut world.inspector.dynamic_left) { world.despawn_recursive(e); }
+    for e in std::mem::take(&mut world.inspector.dynamic_right) { world.despawn_recursive(e); }
+    world.inspector.live_field_texts.clear();
+
+    if let Some(f) = world.inspector.focus_root {
+        if !world.entities.is_alive(f) { world.inspector.focus_root = None; }
+    }
+
+    rebuild_breadcrumb_bar(world);
+    rebuild_hierarchy_rows(world);
+    rebuild_property_rows(world);
+
     world.inspector.dirty = false;
     world.inspector.last_entity_count = world.entities.alive_count;
     world.inspector.last_parenting_rev = world.parenting.revision;
