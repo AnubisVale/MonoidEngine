@@ -1,4 +1,5 @@
 pub mod mesh;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod renderer;
 pub mod render_graph;
 pub mod ecs;

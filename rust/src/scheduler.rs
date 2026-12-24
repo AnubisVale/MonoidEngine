@@ -396,8 +396,9 @@ impl Scheduler {
                     if !ctx.pointer_events.is_empty() {
                         ui_pointer_system(ctx.pointer_events, world);
                     }
+                    crate::ui::ui_scroll_inertia_system(ctx.dt, world);
                     crate::inspector::inspector_tick_system(world);
-                    ui_layout_system(pool, &mut world.transforms, &mut world.parenting, &world.canvases, &mut world.rects);
+                    ui_layout_system(pool, &mut world.transforms, &mut world.parenting, &world.canvases, &mut world.rects, &world.ui_scroll_views);
                 }
                 SystemId::TransformMatrix => transform_matrix_system(pool, &mut world.transforms, &mut world.parenting),
                 SystemId::FlushCommands => ctx.commands.flush(world),

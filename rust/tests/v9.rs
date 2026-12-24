@@ -192,8 +192,8 @@ fn inspector_field_pill_click_emits_keyboard_request_and_queue_applies_edit() {
     w.inspector.refresh_tick = 7;
     w.tick(0.0, &pool, &sched, &mut ctx);
     let txt_e = w.inspector.live_field_texts.iter()
-        .find(|(fid, _)| *fid == FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 0 })
-        .map(|&(_, te)| te)
+        .find(|(fid, _, _)| *fid == FieldId { entity: s.main_cube, component: ComponentKind::Transform, field_idx: 0 })
+        .map(|&(_, te, _)| te)
         .expect("live text entry for pos.x");
     assert_eq!(w.ui_texts.text[w.ui_texts.dense_of(txt_e).unwrap()], "3.75");
 }

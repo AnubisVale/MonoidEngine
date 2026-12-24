@@ -146,11 +146,12 @@ fn trace_voxel_cone(
     var t = t_start_mult * voxel_size * (0.85 + 0.30 * jitter);
     let max_t = extent * 0.85;
     let inv_extent = 1.0 / extent;
+    let inv_voxel_size = 1.0 / voxel_size;
 
     for (var s = 0; s < max_steps; s = s + 1) {
         if (acc.a >= 0.96 || t > max_t) { break; }
         let diameter = max(voxel_size, 2.0 * tan_half_angle * t);
-        let mip = clamp(log2(max(1.0, diameter / voxel_size)), 0.0, 5.0);
+        let mip = clamp(log2(max(1.0, diameter * inv_voxel_size)), 0.0, 5.0);
         let pos = origin + dir * t;
         let uvw = (pos - voxel_center) * inv_extent + vec3<f32>(0.5);
         if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) {

@@ -1,7 +1,6 @@
 use pbrviz::ecs::*;
 use pbrviz::engine::{fill_snapshot, spawn_scene, RenderSnapshot};
 use pbrviz::inspector::*;
-use pbrviz::scene::*;
 
 fn snap(w: &World) -> RenderSnapshot {
     let mut s = RenderSnapshot::default();

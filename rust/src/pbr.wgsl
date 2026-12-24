@@ -328,26 +328,40 @@ fn eval_direct_bsdf(N: vec3<f32>, T_hint: vec3<f32>, V: vec3<f32>, mat: Material
     let F0 = mix(f0_dielectric, albedo, metallic);
     let F90 = mix(vec3<f32>(clamp(spec_weight, 0.0, 1.0)), vec3<f32>(1.0), metallic);
 
-    let fdc = (cc_ior - 1.0) / (cc_ior + 1.0);
-    let f0_coat = fdc * fdc;
+    var f0_coat = 0.04;
+    if (cc > 0.001) {
+        let fdc = (cc_ior - 1.0) / (cc_ior + 1.0);
+        f0_coat = fdc * fdc;
+    }
 
     let NoV = clamp(dot(N, V), 1e-4, 1.0);
     let a = rough * rough;
     let use_aniso = abs(aniso) >= 1e-3;
-    let at = max(a * (1.0 + aniso), 0.001);
-    let ab_aniso = max(a * (1.0 - aniso), 0.001);
-    let tb = build_tangent_frame(N, T_hint, aniso_rot);
-    let T = tb[0];
-    let B = tb[1];
-    let ToV = dot(T, V);
-    let BoV = dot(B, V);
+    var at = a;
+    var ab_aniso = a;
+    var T = vec3<f32>(1.0, 0.0, 0.0);
+    var B = vec3<f32>(0.0, 1.0, 0.0);
+    var ToV = 0.0;
+    var BoV = 0.0;
+    if (use_aniso) {
+        at = max(a * (1.0 + aniso), 0.001);
+        ab_aniso = max(a * (1.0 - aniso), 0.001);
+        let tb = build_tangent_frame(N, T_hint, aniso_rot);
+        T = tb[0];
+        B = tb[1];
+        ToV = dot(T, V);
+        BoV = dot(B, V);
+    }
 
     // Multi-scattering microfacet energy compensation (Turquin 2019)
     let brdf_ab = env_brdf_ab(rough, NoV);
     let ess = max(brdf_ab.x + brdf_ab.y, 1e-4);
     let energy_comp = vec3<f32>(1.0) + F0 * (1.0 / ess - 1.0);
 
-    let ev_sheen = E_sheen(NoV, sheen_rough);
+    var ev_sheen = 0.0;
+    if (sheen_max > 0.001) {
+        ev_sheen = E_sheen(NoV, sheen_rough);
+    }
 
     var direct = vec3<f32>(0.0);
     let n_lights = i32(u.light_count.x + 0.5);

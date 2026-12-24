@@ -163,6 +163,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
         var spec_acc = vec3<f32>(0.0);
         var w_sum = 0.0;
         var max_norm_match = 0.0;
+        let inv_lin_z = 1.0 / max(lin_z, 0.1);
 
         for (var dy = 0; dy < 2; dy = dy + 1) {
             for (var dx = 0; dx < 2; dx = dx + 1) {
@@ -178,7 +179,7 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
                 let n_dot = max(dot(N, hn), 0.0);
                 let bil_x = select(1.0 - f.x, f.x, dx == 1);
                 let bil_y = select(1.0 - f.y, f.y, dy == 1);
-                let rel_dz = abs(lin_z - h_lin_z) / max(lin_z, 0.1);
+                let rel_dz = abs(lin_z - h_lin_z) * inv_lin_z;
                 let w_depth = exp(-rel_dz * 30.0);
                 let w_norm = pow(n_dot, 8.0);
                 if (rel_dz < 0.06) {
@@ -191,24 +192,26 @@ fn fs_composite(i: FsqOut) -> @location(0) vec4<f32> {
             }
         }
 
-        let R_fallback = reflect(-V, N);
-        let env_diff_fb = irradiance(N) * u.sky_params.y;
-        let env_spec_fb = studio_env(R_fallback, rough) * u.sky_params.y;
-
         if (w_sum > 1e-4) {
-            let up_diff = diff_acc.rgb / w_sum;
-            let up_ao = clamp(diff_acc.a / w_sum, 0.0, 1.0);
-            let up_spec = spec_acc / w_sum;
-            // On narrow chamfered bevels whose normal doesn't match any half-res neighbor,
-            // smoothly fall back to analytical studio IBL instead of stamping mismatched 2x2 SSR blocks.
-            let bevel_trust = smoothstep(0.76, 0.94, max_norm_match);
-            gi_diff = mix(env_diff_fb, up_diff, bevel_trust);
-            ao = mix(1.0, up_ao, bevel_trust);
-            gi_spec = mix(env_spec_fb, up_spec, bevel_trust);
+            let inv_w = 1.0 / w_sum;
+            gi_diff = diff_acc.rgb * inv_w;
+            ao = clamp(diff_acc.a * inv_w, 0.0, 1.0);
+            gi_spec = spec_acc * inv_w;
+            // Only evaluate analytical IBL fallback on narrow normal-mismatched bevels (~5% of pixels)
+            if (max_norm_match < 0.94) {
+                let bevel_trust = smoothstep(0.76, 0.94, max_norm_match);
+                let R_fallback = reflect(-V, N);
+                let env_diff_fb = irradiance(N) * u.sky_params.y;
+                let env_spec_fb = studio_env(R_fallback, rough) * u.sky_params.y;
+                gi_diff = mix(env_diff_fb, gi_diff, bevel_trust);
+                ao = mix(1.0, ao, bevel_trust);
+                gi_spec = mix(env_spec_fb, gi_spec, bevel_trust);
+            }
         } else {
-            gi_diff = env_diff_fb;
+            let R_fallback = reflect(-V, N);
+            gi_diff = irradiance(N) * u.sky_params.y;
             ao = 1.0;
-            gi_spec = env_spec_fb;
+            gi_spec = studio_env(R_fallback, rough) * u.sky_params.y;
         }
     } else {
         // GI disabled: Render Graph culled Hi-Z / Voxel / GI Resolve; evaluate pure Studio IBL cleanly.

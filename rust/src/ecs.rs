@@ -8,7 +8,7 @@ use crate::input_state::InputFrame;
 use crate::scheduler::{BatchPool, BATCH_SIZE};
 use crate::mesh;
 use crate::inspector::{InspectorState, NameStore};
-use crate::ui::{Canvas, CanvasStore, RectTransform, RectTransformStore, UIButton, UIButtonStore, UIImage, UIImageStore, UISlider, UISliderStore, UIText, UITextStore, UiPointerState};
+use crate::ui::{Canvas, CanvasStore, RectTransform, RectTransformStore, UIButton, UIButtonStore, UIDraggable, UIDraggableStore, UIScrollView, UIScrollViewStore, UIImage, UIImageStore, UISlider, UISliderStore, UIText, UITextStore, UiPointerState};
 
 pub const NONE: u32 = u32::MAX;
 /// Below this many elements systems run sequentially (no thread-spawn overhead).
@@ -337,6 +337,8 @@ pub struct World {
     pub ui_texts: UITextStore,
     pub ui_sliders: UISliderStore,
     pub ui_buttons: UIButtonStore,
+    pub ui_draggables: crate::ui::UIDraggableStore,
+    pub ui_scroll_views: crate::ui::UIScrollViewStore,
     // v10 explicit scene components (sparse-set SoA)
     pub materials: crate::scene::PbrMaterialStore,
     pub lights: crate::scene::DirectionalLightStore,
@@ -371,6 +373,10 @@ impl World {
         self.ui_texts.remove(e);
         self.ui_sliders.remove(e);
         self.ui_buttons.remove(e);
+        self.ui_draggables.remove(e);
+        self.ui_scroll_views.remove(e);
+        self.ui_draggables.remove(e);
+        self.ui_scroll_views.remove(e);
         self.names.remove(e);
         self.materials.remove(e);
         self.lights.remove(e);
@@ -474,6 +480,14 @@ impl World {
     pub fn insert_ui_button(&mut self, e: Entity, b: UIButton) {
         if !self.entities.is_alive(e) { return; }
         self.ui_buttons.insert(e, b);
+    }
+    pub fn insert_ui_draggable(&mut self, e: Entity, d: UIDraggable) {
+        if !self.entities.is_alive(e) { return; }
+        self.ui_draggables.insert(e, d);
+    }
+    pub fn insert_ui_scroll_view(&mut self, e: Entity, sv: UIScrollView) {
+        if !self.entities.is_alive(e) { return; }
+        self.ui_scroll_views.insert(e, sv);
     }
     pub fn insert_button(&mut self, e: Entity, b: Button) {
         if !self.entities.is_alive(e) { return; }
@@ -659,6 +673,7 @@ impl Default for World {
             canvases: CanvasStore::default(), rects: RectTransformStore::default(),
             ui_images: UIImageStore::default(), ui_texts: UITextStore::default(),
             ui_sliders: UISliderStore::default(), ui_buttons: UIButtonStore::default(),
+            ui_draggables: UIDraggableStore::default(), ui_scroll_views: UIScrollViewStore::default(),
             materials: Default::default(), lights: Default::default(), skyboxes: Default::default(), cameras: Default::default(), gi: Default::default(),
             main_cube: Entity::INVALID, key_light: Entity::INVALID, skybox: Entity::INVALID, gi_entity: Entity::INVALID,
             ui_pointer: UiPointerState::default(),

@@ -9,8 +9,8 @@ use std::time::Duration;
 #[test]
 fn entity_pool_spawn_despawn_reuse_aba() {
     let pool = BatchPool::new();
-    let sched = Scheduler::engine_default();
-    let mut ctx = TickContext::new(pool.num_workers());
+    let _sched = Scheduler::engine_default();
+    let _ctx = TickContext::new(pool.num_workers());
     let mut p = EntityPool::new();
     let a = p.spawn();
     let b = p.spawn();
@@ -310,8 +310,8 @@ fn button_raycast_hits_rotated_cube_and_misses() {
 #[test]
 fn button_raycast_respects_current_morph_shape() {
     let pool = BatchPool::new();
-    let sched = Scheduler::engine_default();
-    let mut ctx = TickContext::new(pool.num_workers());
+    let _sched = Scheduler::engine_default();
+    let _ctx = TickContext::new(pool.num_workers());
     // Diamond is thinner near its edges: a ray offset that hits the cube may miss the diamond.
     let (mut w, _) = button_world(1);
     // freeze rotation: identity orientation
@@ -349,8 +349,8 @@ fn button_mid_morph_tap_reverses() {
 #[test]
 fn button_morph_smoothstep_curve_sequential_and_parallel() {
     let pool = BatchPool::new();
-    let sched = Scheduler::engine_default();
-    let mut ctx = TickContext::new(pool.num_workers());
+    let _sched = Scheduler::engine_default();
+    let _ctx = TickContext::new(pool.num_workers());
     let eps = 1e-6;
     assert!((smoothstep01(0.0)).abs() < eps);
     assert!((smoothstep01(0.5) - 0.5).abs() < eps);

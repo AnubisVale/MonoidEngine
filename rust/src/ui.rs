@@ -652,6 +652,8 @@ pub enum UIButtonAction {
     InspectorScrollLeft(i8),
     InspectorScrollRight(i8),
     InspectorEditField(Entity, u8, u8),
+    InspectorFocus(Option<Entity>),
+    InspectorFocusOut,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -709,6 +711,189 @@ impl UIButtonStore {
     }
 }
 
+
+// ------------------------------------------------------------------ UIDraggable (SoA, v16)
+
+/// Composable drag-handle component: dragging this UI rect moves `target` in 3D space
+/// along the grab plane without jumping, respecting a tap-vs-drag threshold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UIDraggable {
+    pub target: Entity,
+    pub enabled: bool,
+    pub face_camera: bool,
+    pub damping: f32, // 0 = immediate, >0 = smooth damping rate
+}
+impl Default for UIDraggable {
+    fn default() -> Self {
+        UIDraggable { target: Entity::NULL, enabled: true, face_camera: false, damping: 0.0 }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct UIDraggableStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub entity: Vec<Entity>,
+    pub target: Vec<Entity>,
+    pub enabled: Vec<u8>,
+    pub face_camera: Vec<u8>,
+    pub damping: Vec<f32>,
+}
+
+impl UIDraggableStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn get(&self, e: Entity) -> Option<UIDraggable> {
+        self.dense_of(e).map(|d| UIDraggable {
+            target: self.target[d],
+            enabled: self.enabled[d] != 0,
+            face_camera: self.face_camera[d] != 0,
+            damping: self.damping[d],
+        })
+    }
+    pub fn insert(&mut self, e: Entity, c: UIDraggable) {
+        if let Some(d) = self.dense_of(e) {
+            self.entity[d] = e;
+            self.target[d] = c.target;
+            self.enabled[d] = c.enabled as u8;
+            self.face_camera[d] = c.face_camera as u8;
+            self.damping[d] = c.damping.max(0.0);
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.entity.push(e);
+        self.target.push(c.target);
+        self.enabled.push(c.enabled as u8);
+        self.face_camera.push(c.face_camera as u8);
+        self.damping.push(c.damping.max(0.0));
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.entity.swap_remove(d);
+        self.target.swap_remove(d);
+        self.enabled.swap_remove(d);
+        self.face_camera.swap_remove(d);
+        self.damping.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+}
+
+// ------------------------------------------------------------------ UIScrollView (SoA, v16)
+
+/// Composable vertical scroll-viewport component: ray-dragging inside this RectTransform
+/// smoothly scrolls direct children with clamping and inertial velocity decay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UIScrollView {
+    pub scroll_y: f32,
+    pub content_height: f32,
+    pub viewport_height: f32,
+    pub velocity_y: f32,
+    pub damping: f32,
+    pub sensitivity: f32,
+    pub enabled: bool,
+}
+impl Default for UIScrollView {
+    fn default() -> Self {
+        UIScrollView {
+            scroll_y: 0.0,
+            content_height: 0.0,
+            viewport_height: 0.0,
+            velocity_y: 0.0,
+            damping: 8.0,
+            sensitivity: 1.0,
+            enabled: true,
+        }
+    }
+}
+impl UIScrollView {
+    #[inline]
+    pub fn max_scroll(&self) -> f32 {
+        (self.content_height - self.viewport_height).max(0.0)
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct UIScrollViewStore {
+    pub sparse: Vec<u32>,
+    pub dense_entities: Vec<u32>,
+    pub entity: Vec<Entity>,
+    pub scroll_y: Vec<f32>,
+    pub content_height: Vec<f32>,
+    pub viewport_height: Vec<f32>,
+    pub velocity_y: Vec<f32>,
+    pub damping: Vec<f32>,
+    pub sensitivity: Vec<f32>,
+    pub enabled: Vec<u8>,
+}
+
+impl UIScrollViewStore {
+    pub fn new() -> Self { Self::default() }
+    pub fn len(&self) -> usize { self.dense_entities.len() }
+    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn get(&self, e: Entity) -> Option<UIScrollView> {
+        self.dense_of(e).map(|d| UIScrollView {
+            scroll_y: self.scroll_y[d],
+            content_height: self.content_height[d],
+            viewport_height: self.viewport_height[d],
+            velocity_y: self.velocity_y[d],
+            damping: self.damping[d],
+            sensitivity: self.sensitivity[d],
+            enabled: self.enabled[d] != 0,
+        })
+    }
+    pub fn insert(&mut self, e: Entity, s: UIScrollView) {
+        let max_s = (s.content_height - s.viewport_height).max(0.0);
+        let sy = s.scroll_y.clamp(0.0, max_s);
+        if let Some(d) = self.dense_of(e) {
+            self.entity[d] = e;
+            self.scroll_y[d] = sy;
+            self.content_height[d] = s.content_height.max(0.0);
+            self.viewport_height[d] = s.viewport_height.max(0.0);
+            self.velocity_y[d] = s.velocity_y;
+            self.damping[d] = s.damping.max(0.0);
+            self.sensitivity[d] = s.sensitivity.clamp(0.1, 5.0);
+            self.enabled[d] = s.enabled as u8;
+            return;
+        }
+        sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
+        self.dense_entities.push(e.index);
+        self.entity.push(e);
+        self.scroll_y.push(sy);
+        self.content_height.push(s.content_height.max(0.0));
+        self.viewport_height.push(s.viewport_height.max(0.0));
+        self.velocity_y.push(s.velocity_y);
+        self.damping.push(s.damping.max(0.0));
+        self.sensitivity.push(s.sensitivity.clamp(0.1, 5.0));
+        self.enabled.push(s.enabled as u8);
+    }
+    pub fn remove(&mut self, e: Entity) -> bool {
+        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        self.sparse[e.index as usize] = NONE;
+        let last = self.dense_entities.len() - 1;
+        self.dense_entities.swap_remove(d);
+        self.entity.swap_remove(d);
+        self.scroll_y.swap_remove(d);
+        self.content_height.swap_remove(d);
+        self.viewport_height.swap_remove(d);
+        self.velocity_y.swap_remove(d);
+        self.damping.swap_remove(d);
+        self.sensitivity.swap_remove(d);
+        self.enabled.swap_remove(d);
+        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        true
+    }
+    #[inline]
+    pub fn max_scroll_at(&self, d: usize) -> f32 {
+        (self.content_height[d] - self.viewport_height[d]).max(0.0)
+    }
+}
+
 // ------------------------------------------------------------------ Depth-parallel UI Layout System
 
 /// Local Z step per hierarchy depth (meters) so child layers sort cleanly in the depth buffer.
@@ -723,6 +908,7 @@ pub fn ui_layout_system(
     parenting: &mut ParentingStore,
     canvases: &CanvasStore,
     rects: &mut RectTransformStore,
+    scroll_views: &UIScrollViewStore,
 ) {
     if rects.is_empty() && canvases.is_empty() { return; }
     parenting.ensure_order(transforms);
@@ -801,8 +987,11 @@ pub fn ui_layout_system(
                     let h = ((ay1 - ay0) + r_sdelta[rd].y).max(0.0);
                     let anchor_ref = Vec2::new(ax0 + (ax1 - ax0) * piv.x, ay0 + (ay1 - ay0) * piv.y);
                     let piv_pos = anchor_ref + r_apos[rd];
+                    let scroll_off_y = sparse_lookup(&scroll_views.sparse, p_idx)
+                        .map(|sd| scroll_views.scroll_y[sd])
+                        .unwrap_or(0.0);
                     let min_x = piv_pos.x - piv.x * w;
-                    let min_y = piv_pos.y - piv.y * h;
+                    let min_y = piv_pos.y - piv.y * h + scroll_off_y;
                     let my_rect = [min_x, min_y, min_x + w, min_y + h];
 
                     let child_clip = if r_clips[rd] != 0 {
@@ -832,10 +1021,24 @@ pub fn ui_layout_system(
 
 // ------------------------------------------------------------------ UI Pointer Interaction
 
+/// Minimum pointer movement in canvas pixels to promote a tap into a drag/scroll.
+pub const UI_DRAG_THRESHOLD_PX: f32 = 10.0;
+
 #[derive(Default, Debug)]
 pub struct UiPointerState {
     pub active_slider: Option<Entity>,
     pub pressed_button: Option<Entity>,
+    pub down_canvas: Option<Entity>,
+    pub down_px: Vec2,
+    pub last_px: Vec2,
+    pub drag_exceeded: bool,
+    // Active UIDraggable state
+    pub active_drag: Option<Entity>,
+    pub drag_plane_point: Vec3,
+    pub drag_plane_normal: Vec3,
+    pub drag_grab_offset: Vec3,
+    // Active UIScrollView state
+    pub active_scroll: Option<Entity>,
 }
 
 /// Sync a single slider's fill bar width, knob X position, and value text to its current value.
@@ -861,7 +1064,7 @@ pub fn sync_slider_visuals(world: &mut World, sd: usize) {
     }
 }
 
-/// Sync every UISlider in the world from `world.material`.
+/// Sync every UISlider in the world from its target ECS component.
 pub fn sync_all_sliders_from_material(world: &mut World) {
     let n = world.ui_sliders.len();
     for sd in 0..n {
@@ -881,6 +1084,14 @@ fn canvas_ray_hit(world: &World, canvas_e: Entity, ray: Ray) -> Option<(Vec2, f3
     let sz = [world.canvases.width_px[cd], world.canvases.height_px[cd]];
     let ppu = world.canvases.pixels_per_unit[cd];
     ray_to_canvas_px(ray, inv, sz, ppu)
+}
+
+fn intersect_ray_plane(ray: Ray, plane_pt: Vec3, plane_n: Vec3) -> Option<Vec3> {
+    let denom = ray.1.dot(plane_n);
+    if denom.abs() < 1e-5 { return None; }
+    let t = (plane_pt - ray.0).dot(plane_n) / denom;
+    if t < 0.0 || t > 200.0 { return None; }
+    Some(ray.0 + ray.1 * t)
 }
 
 fn update_slider_from_ray(world: &mut World, slider_e: Entity, ray: Ray) {
@@ -922,6 +1133,14 @@ fn apply_button_visual(world: &mut World, bd: usize, pressed: bool) {
     }
 }
 
+fn scroll_inspector_pane(world: &mut World, pane_e: Entity, delta_px: f32) {
+    if let Some(sd) = world.ui_scroll_views.dense_of(pane_e) {
+        let max_s = world.ui_scroll_views.max_scroll_at(sd);
+        world.ui_scroll_views.scroll_y[sd] = (world.ui_scroll_views.scroll_y[sd] + delta_px).clamp(0.0, max_s);
+        world.ui_scroll_views.velocity_y[sd] = 0.0;
+    }
+}
+
 fn execute_button_action(world: &mut World, action: UIButtonAction) {
     match action {
         UIButtonAction::PresetChrome => { apply_preset_to_target(world, PbrMaterial::chrome()); sync_all_sliders_from_material(world); }
@@ -934,6 +1153,10 @@ fn execute_button_action(world: &mut World, action: UIButtonAction) {
         UIButtonAction::InspectorSelect(e) => {
             world.inspector.selected_entity = Some(e);
             world.inspector.right_scroll = 0;
+            if let Some(sd) = world.ui_scroll_views.dense_of(world.inspector.right_list) {
+                world.ui_scroll_views.scroll_y[sd] = 0.0;
+                world.ui_scroll_views.velocity_y[sd] = 0.0;
+            }
             world.inspector.dirty = true;
         }
         UIButtonAction::InspectorToggleCollapse(e) => {
@@ -951,20 +1174,12 @@ fn execute_button_action(world: &mut World, action: UIButtonAction) {
             }
         }
         UIButtonAction::InspectorScrollLeft(delta) => {
-            if delta < 0 {
-                world.inspector.left_scroll = world.inspector.left_scroll.saturating_sub(3);
-            } else {
-                world.inspector.left_scroll = world.inspector.left_scroll.saturating_add(3);
-            }
-            world.inspector.dirty = true;
+            let pane = world.inspector.left_list;
+            scroll_inspector_pane(world, pane, (delta as f32) * 120.0);
         }
         UIButtonAction::InspectorScrollRight(delta) => {
-            if delta < 0 {
-                world.inspector.right_scroll = world.inspector.right_scroll.saturating_sub(3);
-            } else {
-                world.inspector.right_scroll = world.inspector.right_scroll.saturating_add(3);
-            }
-            world.inspector.dirty = true;
+            let pane = world.inspector.right_list;
+            scroll_inspector_pane(world, pane, (delta as f32) * 120.0);
         }
         UIButtonAction::InspectorEditField(e, comp_u8, field_idx) => {
             if let Some(component) = crate::inspector::ComponentKind::from_u8(comp_u8) {
@@ -974,21 +1189,75 @@ fn execute_button_action(world: &mut World, action: UIButtonAction) {
                 );
             }
         }
+        UIButtonAction::InspectorFocus(target) => {
+            world.inspector.focus_root = target.filter(|&e| world.entities.is_alive(e));
+            if let Some(e) = world.inspector.focus_root {
+                world.inspector.selected_entity = Some(e);
+            }
+            if let Some(sd) = world.ui_scroll_views.dense_of(world.inspector.left_list) {
+                world.ui_scroll_views.scroll_y[sd] = 0.0;
+                world.ui_scroll_views.velocity_y[sd] = 0.0;
+            }
+            world.inspector.dirty = true;
+        }
+        UIButtonAction::InspectorFocusOut => {
+            if let Some(cur) = world.inspector.focus_root {
+                let parent = world.parent_of(cur);
+                world.inspector.focus_root = parent;
+                if let Some(p) = parent {
+                    world.inspector.selected_entity = Some(p);
+                }
+                if let Some(sd) = world.ui_scroll_views.dense_of(world.inspector.left_list) {
+                    world.ui_scroll_views.scroll_y[sd] = 0.0;
+                    world.ui_scroll_views.velocity_y[sd] = 0.0;
+                }
+                world.inspector.dirty = true;
+            }
+        }
     }
 }
 
-/// Process queued world-space pointer events (Down / Drag / Up) against UISliders and UIButtons.
+/// Integrate inertial scroll velocity for every UIScrollView not actively being dragged.
+pub fn ui_scroll_inertia_system(dt: f32, world: &mut World) {
+    if dt <= 0.0 || world.ui_scroll_views.len() == 0 { return; }
+    let active = world.ui_pointer.active_scroll;
+    for sd in 0..world.ui_scroll_views.len() {
+        if world.ui_scroll_views.enabled[sd] == 0 { continue; }
+        let e = world.ui_scroll_views.entity[sd];
+        if active == Some(e) { continue; }
+        let v = world.ui_scroll_views.velocity_y[sd];
+        if v.abs() < 0.5 {
+            world.ui_scroll_views.velocity_y[sd] = 0.0;
+            continue;
+        }
+        let max_s = world.ui_scroll_views.max_scroll_at(sd);
+        let next = (world.ui_scroll_views.scroll_y[sd] + v * dt).clamp(0.0, max_s);
+        world.ui_scroll_views.scroll_y[sd] = next;
+        if next <= 0.0 || next >= max_s {
+            world.ui_scroll_views.velocity_y[sd] = 0.0;
+        } else {
+            let damp = world.ui_scroll_views.damping[sd].max(0.0);
+            world.ui_scroll_views.velocity_y[sd] = v * (-damp * dt).exp();
+        }
+    }
+}
+
+/// Process queued world-space pointer events (Down / Drag / Up) against UISliders,
+/// UIButtons, UIDraggable handles, and UIScrollView viewports with tap-vs-drag disambiguation.
 pub fn ui_pointer_system(events: &[PointerEvent], world: &mut World) {
     for &ev in events {
         match ev {
             PointerEvent::Down(ray) => {
-                // Release any previous pressed button visual.
                 if let Some(prev_b) = world.ui_pointer.pressed_button.take() {
                     if let Some(bd) = world.ui_buttons.dense_of(prev_b) { apply_button_visual(world, bd, false); }
                 }
                 world.ui_pointer.active_slider = None;
+                world.ui_pointer.active_drag = None;
+                world.ui_pointer.active_scroll = None;
+                world.ui_pointer.down_canvas = None;
+                world.ui_pointer.drag_exceeded = false;
 
-                // Test sliders first (with a small vertical padding for comfortable finger dragging).
+                // 1. Sliders capture immediately for comfortable finger dragging.
                 let mut best_slider: Option<(f32, Entity)> = None;
                 for sd in 0..world.ui_sliders.len() {
                     let e = world.ui_sliders.entity[sd];
@@ -1008,36 +1277,181 @@ pub fn ui_pointer_system(events: &[PointerEvent], world: &mut World) {
                     continue;
                 }
 
-                // Test buttons.
-                let mut best_btn: Option<(f32, Entity, usize)> = None;
+                // 2. Test buttons (recorded as pending; fires on Up if not cancelled by a drag > 10 px).
+                let mut best_btn: Option<(f32, Entity, usize, Entity, Vec2)> = None;
                 for bd in 0..world.ui_buttons.len() {
                     let e = world.ui_buttons.entity[bd];
                     let rd = match world.rects.dense_of(e) { Some(d) => d, None => continue };
                     let canvas_e = world.rects.canvas_entity[rd];
                     let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                    if r[2] <= r[0] || r[3] <= r[1] { continue; }
                     if let Some((px, t)) = canvas_ray_hit(world, canvas_e, ray) {
-                        if rect_contains(r, px) && best_btn.map(|(bt, _, _)| t < bt).unwrap_or(true) {
-                            best_btn = Some((t, e, bd));
+                        if rect_contains(r, px) && best_btn.map(|(bt, _, _, _, _)| t < bt).unwrap_or(true) {
+                            best_btn = Some((t, e, bd, canvas_e, px));
                         }
                     }
                 }
-                if let Some((_, btn_e, bd)) = best_btn {
-                    let action = world.ui_buttons.action[bd];
+                if let Some((_, btn_e, bd, canvas_e, px)) = best_btn {
                     apply_button_visual(world, bd, true);
                     world.ui_pointer.pressed_button = Some(btn_e);
-                    execute_button_action(world, action);
+                    world.ui_pointer.down_canvas = Some(canvas_e);
+                    world.ui_pointer.down_px = px;
+                    world.ui_pointer.last_px = px;
+                }
+
+                // 3. Test UIDraggable handles (can coexist with title-bar buttons via tap threshold).
+                let mut best_drag: Option<(f32, Entity, usize, Entity, Vec2)> = None;
+                for dd in 0..world.ui_draggables.len() {
+                    if world.ui_draggables.enabled[dd] == 0 { continue; }
+                    let e = world.ui_draggables.entity[dd];
+                    let rd = match world.rects.dense_of(e) { Some(d) => d, None => continue };
+                    let canvas_e = world.rects.canvas_entity[rd];
+                    let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                    if r[2] <= r[0] || r[3] <= r[1] { continue; }
+                    if let Some((px, t)) = canvas_ray_hit(world, canvas_e, ray) {
+                        if rect_contains(r, px) && best_drag.map(|(bt, _, _, _, _)| t < bt).unwrap_or(true) {
+                            best_drag = Some((t, e, dd, canvas_e, px));
+                        }
+                    }
+                }
+                if let Some((t_hit, drag_e, dd, canvas_e, px)) = best_drag {
+                    let target = world.ui_draggables.target[dd];
+                    if let (Some(ttd), Some(ctd)) = (world.transforms.dense_of(target), world.transforms.dense_of(canvas_e)) {
+                        let grab_world = ray.0 + ray.1 * t_hit;
+                        let plane_n = world.transforms.world_mat[ctd].transform_vector3(Vec3::Z).normalize_or_zero();
+                        let target_pos = Vec3::from(world.transforms.pos[ttd]);
+                        world.ui_pointer.active_drag = Some(drag_e);
+                        world.ui_pointer.drag_plane_point = grab_world;
+                        world.ui_pointer.drag_plane_normal = if plane_n.length_squared() > 0.5 { plane_n } else { Vec3::Z };
+                        world.ui_pointer.drag_grab_offset = target_pos - grab_world;
+                        world.ui_pointer.down_canvas = Some(canvas_e);
+                        world.ui_pointer.down_px = px;
+                        world.ui_pointer.last_px = px;
+                        continue;
+                    }
+                }
+
+                // 4. Test UIScrollView viewports (coexists with child buttons via tap-vs-drag threshold).
+                let mut best_scroll: Option<(f32, Entity, usize, Entity, Vec2)> = None;
+                for sd in 0..world.ui_scroll_views.len() {
+                    if world.ui_scroll_views.enabled[sd] == 0 { continue; }
+                    let e = world.ui_scroll_views.entity[sd];
+                    let rd = match world.rects.dense_of(e) { Some(d) => d, None => continue };
+                    let canvas_e = world.rects.canvas_entity[rd];
+                    let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
+                    if r[2] <= r[0] || r[3] <= r[1] { continue; }
+                    if let Some((px, t)) = canvas_ray_hit(world, canvas_e, ray) {
+                        if rect_contains(r, px) && best_scroll.map(|(bt, _, _, _, _)| t < bt).unwrap_or(true) {
+                            best_scroll = Some((t, e, sd, canvas_e, px));
+                        }
+                    }
+                }
+                if let Some((_, scroll_e, sd, canvas_e, px)) = best_scroll {
+                    world.ui_scroll_views.velocity_y[sd] = 0.0;
+                    world.ui_pointer.active_scroll = Some(scroll_e);
+                    world.ui_pointer.down_canvas = Some(canvas_e);
+                    world.ui_pointer.down_px = px;
+                    world.ui_pointer.last_px = px;
                 }
             }
             PointerEvent::Drag(ray) => {
                 if let Some(slider_e) = world.ui_pointer.active_slider {
                     update_slider_from_ray(world, slider_e, ray);
+                    continue;
+                }
+
+                // Track canvas-space displacement to disambiguate tap vs drag/scroll.
+                let mut cur_px: Option<Vec2> = None;
+                if let Some(canvas_e) = world.ui_pointer.down_canvas {
+                    if let Some((px, _)) = canvas_ray_hit(world, canvas_e, ray) {
+                        cur_px = Some(px);
+                        if !world.ui_pointer.drag_exceeded && px.distance(world.ui_pointer.down_px) >= UI_DRAG_THRESHOLD_PX {
+                            world.ui_pointer.drag_exceeded = true;
+                            if let Some(btn_e) = world.ui_pointer.pressed_button.take() {
+                                if let Some(bd) = world.ui_buttons.dense_of(btn_e) {
+                                    apply_button_visual(world, bd, false);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Handle UIDraggable target motion once drag threshold is exceeded.
+                if let Some(drag_e) = world.ui_pointer.active_drag {
+                    if let Some(dd) = world.ui_draggables.dense_of(drag_e) {
+                        let target = world.ui_draggables.target[dd];
+                        let face_cam = world.ui_draggables.face_camera[dd] != 0;
+                        let damping = world.ui_draggables.damping[dd];
+                        if let Some(hit_w) = intersect_ray_plane(ray, world.ui_pointer.drag_plane_point, world.ui_pointer.drag_plane_normal) {
+                            let move_world = (hit_w - world.ui_pointer.drag_plane_point).length();
+                            if !world.ui_pointer.drag_exceeded && move_world >= 0.025 {
+                                world.ui_pointer.drag_exceeded = true;
+                                if let Some(btn_e) = world.ui_pointer.pressed_button.take() {
+                                    if let Some(bd) = world.ui_buttons.dense_of(btn_e) {
+                                        apply_button_visual(world, bd, false);
+                                    }
+                                }
+                            }
+                            if world.ui_pointer.drag_exceeded {
+                                if let Some(ttd) = world.transforms.dense_of(target) {
+                                    let desired = hit_w + world.ui_pointer.drag_grab_offset;
+                                    let cur = Vec3::from(world.transforms.pos[ttd]);
+                                    let next = if damping <= 0.001 {
+                                        desired
+                                    } else {
+                                        let alpha = (1.0 - (-damping * (1.0 / 60.0)).exp()).clamp(0.05, 1.0);
+                                        cur.lerp(desired, alpha)
+                                    };
+                                    world.transforms.pos[ttd] = Vec3A::from(next);
+                                    if face_cam {
+                                        if let Some(ptd) = world.transforms.dense_of(world.player) {
+                                            let to_cam = Vec3::from(world.transforms.pos[ptd]) - next;
+                                            if to_cam.x * to_cam.x + to_cam.z * to_cam.z > 1e-4 {
+                                                let yaw = to_cam.x.atan2(to_cam.z);
+                                                world.transforms.rot[ttd] = Quat::from_rotation_y(yaw);
+                                            }
+                                        }
+                                    }
+                                    world.transforms.revision = world.transforms.revision.wrapping_add(1);
+                                    world.parenting.dirty = true;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(px) = cur_px { world.ui_pointer.last_px = px; }
+                    continue;
+                }
+
+                // Handle UIScrollView vertical scrolling once drag threshold is exceeded.
+                if let Some(scroll_e) = world.ui_pointer.active_scroll {
+                    if let (Some(px), Some(sd)) = (cur_px, world.ui_scroll_views.dense_of(scroll_e)) {
+                        let dy = px.y - world.ui_pointer.last_px.y;
+                        world.ui_pointer.last_px = px;
+                        if world.ui_pointer.drag_exceeded {
+                            let sens = world.ui_scroll_views.sensitivity[sd];
+                            let delta = dy * sens;
+                            let max_s = world.ui_scroll_views.max_scroll_at(sd);
+                            world.ui_scroll_views.scroll_y[sd] = (world.ui_scroll_views.scroll_y[sd] + delta).clamp(0.0, max_s);
+                            // Exponentially smoothed velocity estimate (px/s at ~60 Hz touch rate)
+                            world.ui_scroll_views.velocity_y[sd] = world.ui_scroll_views.velocity_y[sd] * 0.4 + (delta * 60.0) * 0.6;
+                        }
+                    }
                 }
             }
             PointerEvent::Up => {
                 world.ui_pointer.active_slider = None;
+                world.ui_pointer.active_drag = None;
+                world.ui_pointer.active_scroll = None;
+                world.ui_pointer.down_canvas = None;
+                let was_drag = world.ui_pointer.drag_exceeded;
+                world.ui_pointer.drag_exceeded = false;
                 if let Some(btn_e) = world.ui_pointer.pressed_button.take() {
                     if let Some(bd) = world.ui_buttons.dense_of(btn_e) {
+                        let action = world.ui_buttons.action[bd];
                         apply_button_visual(world, bd, false);
+                        if !was_drag {
+                            execute_button_action(world, action);
+                        }
                     }
                 }
             }
@@ -1077,6 +1491,12 @@ pub fn collect_ui_instances(
         let cy_px = (rect[1] + rect[3]) * 0.5;
         let world_m = world.transforms.world_mat[td];
 
+        // True 2D viewport culling: skip elements completely outside their ancestor clip rect.
+        let vis_rect = rect_intersect(rect, clip);
+        if vis_rect[2] <= vis_rect[0] || vis_rect[3] <= vis_rect[1] {
+            continue;
+        }
+
         // UIImage -> 1 instanced rounded-rect SDF quad
         if let Some(id) = sparse_lookup(&world.ui_images.sparse, e_idx) {
             let quad_m = world_m * Mat4::from_scale(Vec3::new(w_px / ppu, h_px / ppu, 1.0));
@@ -1098,7 +1518,7 @@ pub fn collect_ui_instances(
             });
         }
 
-        // UIText -> 1 instanced SDF glyph quad per non-space character
+        // UIText -> 1 instanced SDF glyph quad per visible non-space character (clipped against viewport)
         if let Some(tid) = sparse_lookup(&world.ui_texts.sparse, e_idx) {
             let txt = &world.ui_texts.text[tid];
             if !txt.is_empty() {
@@ -1121,6 +1541,10 @@ pub fn collect_ui_instances(
                     if ch == ' ' { continue; }
                     let gx_px = start_x + ci as f32 * advance;
                     let gy_px = cy_px;
+                    let g_rect = [gx_px - glyph_w * 0.5, gy_px - font_h * 0.5, gx_px + glyph_w * 0.5, gy_px + font_h * 0.5];
+                    let g_vis = rect_intersect(g_rect, clip);
+                    if g_vis[2] <= g_vis[0] || g_vis[3] <= g_vis[1] { continue; }
+
                     let off_x = (gx_px - cx_px) / ppu;
                     let off_y = (gy_px - cy_px) / ppu;
                     let glyph_m = world_m
@@ -1140,37 +1564,79 @@ pub fn collect_ui_instances(
                 }
             }
         }
+
+        // UIScrollView -> matte PBR scrollbar indicator thumb on the right edge when content overflows
+        if let Some(sd) = sparse_lookup(&world.ui_scroll_views.sparse, e_idx) {
+            let content_h = world.ui_scroll_views.content_height[sd];
+            let view_h = world.ui_scroll_views.viewport_height[sd].max(h_px);
+            if content_h > view_h + 1.0 && h_px > 12.0 {
+                let bar_w = 5.0f32;
+                let max_s = (content_h - view_h).max(1.0);
+                let scroll_t = (world.ui_scroll_views.scroll_y[sd] / max_s).clamp(0.0, 1.0);
+                let thumb_h = ((view_h / content_h) * h_px).clamp(24.0, h_px);
+                let track_travel = (h_px - thumb_h).max(0.0);
+                let thumb_top = rect[3] - scroll_t * track_travel;
+                let thumb_cy = thumb_top - thumb_h * 0.5;
+                let thumb_cx = rect[2] - bar_w * 0.5 - 2.0;
+                let off_x = (thumb_cx - cx_px) / ppu;
+                let off_y = (thumb_cy - cy_px) / ppu;
+                let thumb_m = world_m
+                    * Mat4::from_translation(Vec3::new(off_x, off_y, 0.008))
+                    * Mat4::from_scale(Vec3::new(bar_w / ppu, thumb_h / ppu, 1.0));
+                out_instances.push(UiInstance {
+                    model: thumb_m.to_cols_array_2d(),
+                    color: [0.35, 0.55, 0.85, 0.90],
+                    emissive: [0.18, 0.32, 0.55, 0.0],
+                    pbr_params: [0.05, 0.78, 2.5, 0.0],
+                    rect_size_uv: [bar_w, thumb_h, 0.0, 0.0],
+                    uv_max_pos: [1.0, 1.0, thumb_cx, thumb_cy],
+                    clip_rect: vis_rect,
+                    border_color: [0.0; 4],
+                });
+            }
+        }
     }
 
-    // Collect interactive hit targets (sliders + buttons) for synchronous ACTION_DOWN capture.
-    for sd in 0..world.ui_sliders.len() {
-        let e = world.ui_sliders.entity[sd];
-        if let Some(rd) = world.rects.dense_of(e) {
-            let canvas_e = world.rects.canvas_entity[rd];
-            if let (Some(cd), Some(ctd)) = (world.canvases.dense_of(canvas_e), world.transforms.dense_of(canvas_e)) {
-                let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
-                out_targets.push(UiHitTarget {
-                    canvas_inv_world: world.transforms.world_mat[ctd].inverse(),
-                    canvas_size_px: [world.canvases.width_px[cd], world.canvases.height_px[cd]],
-                    pixels_per_unit: world.canvases.pixels_per_unit[cd],
-                    rect_px: [r[0] - 12.0, r[1] - 14.0, r[2] + 12.0, r[3] + 14.0],
-                });
-            }
+    // Precompute each Canvas's inverse world matrix once (eliminates ~100 redundant Mat4::inverse() calls/frame).
+    let mut canvas_cache: [(Entity, Mat4, [f32; 2], f32); 8] = [(Entity::NULL, Mat4::IDENTITY, [0.0; 2], 400.0); 8];
+    let mut n_canvases = 0usize;
+    for cd in 0..world.canvases.len().min(8) {
+        let ce = world.canvases.entity[cd];
+        if let Some(ctd) = world.transforms.dense_of(ce) {
+            canvas_cache[n_canvases] = (
+                ce,
+                world.transforms.world_mat[ctd].inverse(),
+                [world.canvases.width_px[cd], world.canvases.height_px[cd]],
+                world.canvases.pixels_per_unit[cd],
+            );
+            n_canvases += 1;
         }
     }
-    for bd in 0..world.ui_buttons.len() {
-        let e = world.ui_buttons.entity[bd];
+
+    // Collect interactive hit targets (sliders, buttons, draggables, scroll views) for ACTION_DOWN capture.
+    let mut push_target = |e: Entity, pad_x: f32, pad_y: f32| {
         if let Some(rd) = world.rects.dense_of(e) {
             let canvas_e = world.rects.canvas_entity[rd];
-            if let (Some(cd), Some(ctd)) = (world.canvases.dense_of(canvas_e), world.transforms.dense_of(canvas_e)) {
+            let cached = canvas_cache[..n_canvases].iter().find(|c| c.0 == canvas_e);
+            if let Some(&(_, inv_world, size_px, ppu)) = cached {
                 let r = rect_intersect(world.rects.local_rect[rd], world.rects.clip_rect[rd]);
-                out_targets.push(UiHitTarget {
-                    canvas_inv_world: world.transforms.world_mat[ctd].inverse(),
-                    canvas_size_px: [world.canvases.width_px[cd], world.canvases.height_px[cd]],
-                    pixels_per_unit: world.canvases.pixels_per_unit[cd],
-                    rect_px: r,
-                });
+                if r[2] > r[0] && r[3] > r[1] {
+                    out_targets.push(UiHitTarget {
+                        canvas_inv_world: inv_world,
+                        canvas_size_px: size_px,
+                        pixels_per_unit: ppu,
+                        rect_px: [r[0] - pad_x, r[1] - pad_y, r[2] + pad_x, r[3] + pad_y],
+                    });
+                }
             }
         }
+    };
+    for sd in 0..world.ui_sliders.len() { push_target(world.ui_sliders.entity[sd], 12.0, 14.0); }
+    for bd in 0..world.ui_buttons.len() { push_target(world.ui_buttons.entity[bd], 0.0, 0.0); }
+    for dd in 0..world.ui_draggables.len() {
+        if world.ui_draggables.enabled[dd] != 0 { push_target(world.ui_draggables.entity[dd], 0.0, 0.0); }
+    }
+    for sd in 0..world.ui_scroll_views.len() {
+        if world.ui_scroll_views.enabled[sd] != 0 { push_target(world.ui_scroll_views.entity[sd], 0.0, 0.0); }
     }
 }
