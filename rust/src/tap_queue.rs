@@ -37,8 +37,12 @@ impl TapProducer {
         let r = &*self.0;
         let tail = r.tail.load(Ordering::Relaxed);
         let head = r.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= CAP { return false; }
-        unsafe { (*r.slots[tail & (CAP - 1)].get()).write(ray); }
+        if tail.wrapping_sub(head) >= CAP {
+            return false;
+        }
+        unsafe {
+            (*r.slots[tail & (CAP - 1)].get()).write(ray);
+        }
         r.tail.store(tail.wrapping_add(1), Ordering::Release);
         true
     }

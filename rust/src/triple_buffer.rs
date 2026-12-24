@@ -17,23 +17,45 @@ unsafe impl<T: Send> Send for TripleBuffer<T> {}
 unsafe impl<T: Send> Sync for TripleBuffer<T> {}
 
 /// Producer half (owned by the engine thread).
-pub struct Producer<T> { buf: std::sync::Arc<TripleBuffer<T>>, back: u8 }
+pub struct Producer<T> {
+    buf: std::sync::Arc<TripleBuffer<T>>,
+    back: u8,
+}
 /// Consumer half (owned by the render thread).
-pub struct Consumer<T> { buf: std::sync::Arc<TripleBuffer<T>>, front: u8 }
+pub struct Consumer<T> {
+    buf: std::sync::Arc<TripleBuffer<T>>,
+    front: u8,
+}
 unsafe impl<T: Send> Send for Producer<T> {}
 unsafe impl<T: Send> Send for Consumer<T> {}
 
 impl<T: Default> TripleBuffer<T> {
-    pub fn channel() -> (Producer<T>, Consumer<T>) { Self::new_with(T::default, T::default, T::default) }
+    pub fn channel() -> (Producer<T>, Consumer<T>) {
+        Self::new_with(T::default, T::default, T::default)
+    }
 }
 
 impl<T> TripleBuffer<T> {
-    pub fn new_with(a: impl FnOnce() -> T, b: impl FnOnce() -> T, c: impl FnOnce() -> T) -> (Producer<T>, Consumer<T>) {
+    pub fn new_with(
+        a: impl FnOnce() -> T,
+        b: impl FnOnce() -> T,
+        c: impl FnOnce() -> T,
+    ) -> (Producer<T>, Consumer<T>) {
         let buf = std::sync::Arc::new(TripleBuffer {
-            slots: [UnsafeCell::new(a()), UnsafeCell::new(b()), UnsafeCell::new(c())],
+            slots: [
+                UnsafeCell::new(a()),
+                UnsafeCell::new(b()),
+                UnsafeCell::new(c()),
+            ],
             state: AtomicU8::new(2), // slot 2 is "middle" (published, clean); producer owns 0, consumer owns 1
         });
-        (Producer { buf: buf.clone(), back: 0 }, Consumer { buf, front: 1 })
+        (
+            Producer {
+                buf: buf.clone(),
+                back: 0,
+            },
+            Consumer { buf, front: 1 },
+        )
     }
 }
 
@@ -53,7 +75,9 @@ impl<T> Producer<T> {
 impl<T> Consumer<T> {
     /// If a newer snapshot was published, swap it in. Returns true if the snapshot changed.
     pub fn update(&mut self) -> bool {
-        if self.buf.state.load(Ordering::Acquire) & DIRTY == 0 { return false; }
+        if self.buf.state.load(Ordering::Acquire) & DIRTY == 0 {
+            return false;
+        }
         let prev = self.buf.state.swap(self.front, Ordering::AcqRel); // clears dirty
         self.front = prev & INDEX_MASK;
         true

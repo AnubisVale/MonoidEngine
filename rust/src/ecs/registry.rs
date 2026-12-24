@@ -17,11 +17,17 @@ pub struct ComponentId(pub u16);
 
 impl ComponentId {
     #[inline]
-    pub const fn new(raw: u16) -> Self { Self(raw) }
+    pub const fn new(raw: u16) -> Self {
+        Self(raw)
+    }
     #[inline]
-    pub const fn index(self) -> usize { self.0 as usize }
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
     #[inline]
-    pub const fn raw(self) -> u16 { self.0 }
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
 }
 
 /// 128-bit component presence / scheduler access bitset keyed by `ComponentId`.
@@ -107,14 +113,19 @@ impl ComponentMask {
 
     #[inline]
     pub fn iter(self) -> ComponentMaskIter {
-        ComponentMaskIter { words: self.0, word_idx: 0 }
+        ComponentMaskIter {
+            words: self.0,
+            word_idx: 0,
+        }
     }
 }
 
 impl BitOr for ComponentMask {
     type Output = Self;
     #[inline]
-    fn bitor(self, rhs: Self) -> Self { self.union(rhs) }
+    fn bitor(self, rhs: Self) -> Self {
+        self.union(rhs)
+    }
 }
 
 impl BitOrAssign for ComponentMask {
@@ -165,7 +176,9 @@ pub trait ErasedStore: Any + Send + Sync + std::fmt::Debug {
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
     fn len(&self) -> usize;
-    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     fn contains_entity(&self, e: Entity) -> bool;
     fn remove_entity(&mut self, e: Entity) -> bool;
 
@@ -174,21 +187,38 @@ pub trait ErasedStore: Any + Send + Sync + std::fmt::Debug {
 
     /// Whether this component should appear in the in-world Inspector when attached to an entity.
     /// Defaults to true when `field_schema()` is non-empty; marker components can override to true.
-    fn inspectable(&self) -> bool { !self.field_schema().is_empty() }
+    fn inspectable(&self) -> bool {
+        !self.field_schema().is_empty()
+    }
 
     /// Static reflected field descriptors (empty for non-inspectable or marker components).
-    fn field_schema(&self) -> &'static [FieldMeta] { &[] }
+    fn field_schema(&self) -> &'static [FieldMeta] {
+        &[]
+    }
 
     /// Read a reflected field value on `entity` at `field_idx`.
-    fn read_field(&self, _entity: Entity, _field_idx: u8) -> Option<FieldValue> { None }
+    fn read_field(&self, _entity: Entity, _field_idx: u8) -> Option<FieldValue> {
+        None
+    }
 
     /// Write a reflected field value on `entity` at `field_idx`.
-    fn write_field(&mut self, _entity: Entity, field_idx: u8, _value: FieldValue) -> Result<(), EcsError> {
+    fn write_field(
+        &mut self,
+        _entity: Entity,
+        field_idx: u8,
+        _value: FieldValue,
+    ) -> Result<(), EcsError> {
         let schema = self.field_schema();
         if let Some(meta) = schema.get(field_idx as usize) {
-            Err(EcsError::ReadOnlyField { component: self.type_name(), field: meta.name })
+            Err(EcsError::ReadOnlyField {
+                component: self.type_name(),
+                field: meta.name,
+            })
         } else {
-            Err(EcsError::InvalidField { component: self.type_name(), field_idx })
+            Err(EcsError::InvalidField {
+                component: self.type_name(),
+                field_idx,
+            })
         }
     }
 }
@@ -201,7 +231,9 @@ pub struct ComponentRegistry {
 }
 
 impl ComponentRegistry {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Register a store, returning its stable `ComponentId`.
     /// If the same concrete store type was already registered, returns its existing ID.
@@ -221,10 +253,14 @@ impl ComponentRegistry {
     }
 
     #[inline]
-    pub fn len(&self) -> usize { self.stores.len() }
+    pub fn len(&self) -> usize {
+        self.stores.len()
+    }
 
     #[inline]
-    pub fn is_empty(&self) -> bool { self.stores.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.stores.is_empty()
+    }
 
     #[inline]
     pub fn id_of<S: ErasedStore + 'static>(&self) -> Option<ComponentId> {
@@ -277,16 +313,31 @@ impl ComponentRegistry {
     ) -> (&mut A, &mut B) {
         let ia = a.index();
         let ib = b.index();
-        assert!(ia != ib, "split_2_mut called with identical ComponentId {a:?}");
+        assert!(
+            ia != ib,
+            "split_2_mut called with identical ComponentId {a:?}"
+        );
         if ia < ib {
             let (left, right) = self.stores.split_at_mut(ib);
-            let sa = left[ia].as_any_mut().downcast_mut::<A>().expect("store A type mismatch");
-            let sb = right[0].as_any_mut().downcast_mut::<B>().expect("store B type mismatch");
+            let sa = left[ia]
+                .as_any_mut()
+                .downcast_mut::<A>()
+                .expect("store A type mismatch");
+            let sb = right[0]
+                .as_any_mut()
+                .downcast_mut::<B>()
+                .expect("store B type mismatch");
             (sa, sb)
         } else {
             let (left, right) = self.stores.split_at_mut(ia);
-            let sb = left[ib].as_any_mut().downcast_mut::<B>().expect("store B type mismatch");
-            let sa = right[0].as_any_mut().downcast_mut::<A>().expect("store A type mismatch");
+            let sb = left[ib]
+                .as_any_mut()
+                .downcast_mut::<B>()
+                .expect("store B type mismatch");
+            let sa = right[0]
+                .as_any_mut()
+                .downcast_mut::<A>()
+                .expect("store A type mismatch");
             (sa, sb)
         }
     }
@@ -316,9 +367,18 @@ impl ComponentRegistry {
         slots[idxs[2].1 as usize] = Some(s2[0].as_mut());
         let [oa, ob, oc] = slots;
         (
-            oa.unwrap().as_any_mut().downcast_mut::<A>().expect("store A type mismatch"),
-            ob.unwrap().as_any_mut().downcast_mut::<B>().expect("store B type mismatch"),
-            oc.unwrap().as_any_mut().downcast_mut::<C>().expect("store C type mismatch"),
+            oa.unwrap()
+                .as_any_mut()
+                .downcast_mut::<A>()
+                .expect("store A type mismatch"),
+            ob.unwrap()
+                .as_any_mut()
+                .downcast_mut::<B>()
+                .expect("store B type mismatch"),
+            oc.unwrap()
+                .as_any_mut()
+                .downcast_mut::<C>()
+                .expect("store C type mismatch"),
         )
     }
 
@@ -335,10 +395,18 @@ impl ComponentRegistry {
         c: ComponentId,
         d: ComponentId,
     ) -> (&mut A, &mut B, &mut C, &mut D) {
-        let mut idxs = [(a.index(), 0u8), (b.index(), 1u8), (c.index(), 2u8), (d.index(), 3u8)];
+        let mut idxs = [
+            (a.index(), 0u8),
+            (b.index(), 1u8),
+            (c.index(), 2u8),
+            (d.index(), 3u8),
+        ];
         idxs.sort_unstable_by_key(|x| x.0);
         for w in idxs.windows(2) {
-            assert!(w[0].0 < w[1].0, "split_4_mut called with duplicate ComponentIds");
+            assert!(
+                w[0].0 < w[1].0,
+                "split_4_mut called with duplicate ComponentIds"
+            );
         }
         let (s0, r1) = self.stores.split_at_mut(idxs[1].0);
         let (s1, r2) = r1.split_at_mut(idxs[2].0 - idxs[1].0);
@@ -350,10 +418,22 @@ impl ComponentRegistry {
         slots[idxs[3].1 as usize] = Some(s3[0].as_mut());
         let [oa, ob, oc, od] = slots;
         (
-            oa.unwrap().as_any_mut().downcast_mut::<A>().expect("store A type mismatch"),
-            ob.unwrap().as_any_mut().downcast_mut::<B>().expect("store B type mismatch"),
-            oc.unwrap().as_any_mut().downcast_mut::<C>().expect("store C type mismatch"),
-            od.unwrap().as_any_mut().downcast_mut::<D>().expect("store D type mismatch"),
+            oa.unwrap()
+                .as_any_mut()
+                .downcast_mut::<A>()
+                .expect("store A type mismatch"),
+            ob.unwrap()
+                .as_any_mut()
+                .downcast_mut::<B>()
+                .expect("store B type mismatch"),
+            oc.unwrap()
+                .as_any_mut()
+                .downcast_mut::<C>()
+                .expect("store C type mismatch"),
+            od.unwrap()
+                .as_any_mut()
+                .downcast_mut::<D>()
+                .expect("store D type mismatch"),
         )
     }
 
@@ -381,7 +461,10 @@ impl ComponentRegistry {
         ];
         idxs.sort_unstable_by_key(|x| x.0);
         for w in idxs.windows(2) {
-            assert!(w[0].0 < w[1].0, "split_5_mut called with duplicate ComponentIds");
+            assert!(
+                w[0].0 < w[1].0,
+                "split_5_mut called with duplicate ComponentIds"
+            );
         }
         let (s0, r1) = self.stores.split_at_mut(idxs[1].0);
         let (s1, r2) = r1.split_at_mut(idxs[2].0 - idxs[1].0);
@@ -395,11 +478,26 @@ impl ComponentRegistry {
         slots[idxs[4].1 as usize] = Some(s4[0].as_mut());
         let [oa, ob, oc, od, oe] = slots;
         (
-            oa.unwrap().as_any_mut().downcast_mut::<A>().expect("store A type mismatch"),
-            ob.unwrap().as_any_mut().downcast_mut::<B>().expect("store B type mismatch"),
-            oc.unwrap().as_any_mut().downcast_mut::<C>().expect("store C type mismatch"),
-            od.unwrap().as_any_mut().downcast_mut::<D>().expect("store D type mismatch"),
-            oe.unwrap().as_any_mut().downcast_mut::<E>().expect("store E type mismatch"),
+            oa.unwrap()
+                .as_any_mut()
+                .downcast_mut::<A>()
+                .expect("store A type mismatch"),
+            ob.unwrap()
+                .as_any_mut()
+                .downcast_mut::<B>()
+                .expect("store B type mismatch"),
+            oc.unwrap()
+                .as_any_mut()
+                .downcast_mut::<C>()
+                .expect("store C type mismatch"),
+            od.unwrap()
+                .as_any_mut()
+                .downcast_mut::<D>()
+                .expect("store D type mismatch"),
+            oe.unwrap()
+                .as_any_mut()
+                .downcast_mut::<E>()
+                .expect("store E type mismatch"),
         )
     }
 }

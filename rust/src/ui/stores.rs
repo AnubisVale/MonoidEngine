@@ -1,7 +1,7 @@
 //! Sparse-set SoA UI component stores with declarative reflection metadata.
 
-use crate::ecs::{sparse_lookup, sparse_set, ComponentId, Entity, FieldKind, FieldValue, NONE};
 use super::material_editor::MaterialParam;
+use crate::ecs::{sparse_lookup, sparse_set, ComponentId, Entity, FieldKind, FieldValue, NONE};
 use glam::Vec2;
 
 // ------------------------------------------------------------------ Canvas (SoA)
@@ -13,7 +13,13 @@ pub struct Canvas {
     pub pixels_per_unit: f32,
 }
 impl Default for Canvas {
-    fn default() -> Self { Canvas { width_px: 640.0, height_px: 760.0, pixels_per_unit: 400.0 } }
+    fn default() -> Self {
+        Canvas {
+            width_px: 640.0,
+            height_px: 760.0,
+            pixels_per_unit: 400.0,
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -27,13 +33,24 @@ pub struct CanvasStore {
 }
 
 impl CanvasStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, c: Canvas) {
         if let Some(d) = self.dense_of(e) {
-            self.entity[d] = e; self.width_px[d] = c.width_px; self.height_px[d] = c.height_px;
+            self.entity[d] = e;
+            self.width_px[d] = c.width_px;
+            self.height_px[d] = c.height_px;
             self.pixels_per_unit[d] = c.pixels_per_unit;
             return;
         }
@@ -45,7 +62,10 @@ impl CanvasStore {
         self.pixels_per_unit.push(c.pixels_per_unit);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -53,7 +73,9 @@ impl CanvasStore {
         self.width_px.swap_remove(d);
         self.height_px.swap_remove(d);
         self.pixels_per_unit.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -104,16 +126,28 @@ pub struct RectTransformStore {
 }
 
 impl RectTransformStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, r: RectTransform) {
         if let Some(d) = self.dense_of(e) {
             self.entity[d] = e;
-            self.anchor_min[d] = r.anchor_min; self.anchor_max[d] = r.anchor_max;
-            self.pivot[d] = r.pivot; self.anchored_pos[d] = r.anchored_pos;
-            self.size_delta[d] = r.size_delta; self.z_layer[d] = r.z_layer;
+            self.anchor_min[d] = r.anchor_min;
+            self.anchor_max[d] = r.anchor_max;
+            self.pivot[d] = r.pivot;
+            self.anchored_pos[d] = r.anchored_pos;
+            self.size_delta[d] = r.size_delta;
+            self.z_layer[d] = r.z_layer;
             self.clips_children[d] = r.clips_children as u8;
             return;
         }
@@ -133,7 +167,10 @@ impl RectTransformStore {
         self.canvas_entity.push(Entity::NULL);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -149,7 +186,9 @@ impl RectTransformStore {
         self.clip_rect.swap_remove(d);
         self.children_clip_rect.swap_remove(d);
         self.canvas_entity.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -194,15 +233,28 @@ pub struct UIImageStore {
 }
 
 impl UIImageStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, img: UIImage) {
         if let Some(d) = self.dense_of(e) {
-            self.color[d] = img.color; self.emissive[d] = img.emissive; self.border_color[d] = img.border_color;
-            self.metallic[d] = img.metallic; self.roughness[d] = img.roughness;
-            self.corner_radius[d] = img.corner_radius; self.border_width[d] = img.border_width;
+            self.color[d] = img.color;
+            self.emissive[d] = img.emissive;
+            self.border_color[d] = img.border_color;
+            self.metallic[d] = img.metallic;
+            self.roughness[d] = img.roughness;
+            self.corner_radius[d] = img.corner_radius;
+            self.border_width[d] = img.border_width;
             return;
         }
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
@@ -216,7 +268,10 @@ impl UIImageStore {
         self.border_width.push(img.border_width);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -227,7 +282,9 @@ impl UIImageStore {
         self.roughness.swap_remove(d);
         self.corner_radius.swap_remove(d);
         self.border_width.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -279,14 +336,27 @@ pub struct UITextStore {
 }
 
 impl UITextStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, t: UIText) {
         if let Some(d) = self.dense_of(e) {
-            self.text[d] = t.text; self.font_size[d] = t.font_size; self.color[d] = t.color;
-            self.emissive[d] = t.emissive; self.metallic[d] = t.metallic; self.roughness[d] = t.roughness;
+            self.text[d] = t.text;
+            self.font_size[d] = t.font_size;
+            self.color[d] = t.color;
+            self.emissive[d] = t.emissive;
+            self.metallic[d] = t.metallic;
+            self.roughness[d] = t.roughness;
             self.align[d] = t.align;
             return;
         }
@@ -301,7 +371,10 @@ impl UITextStore {
         self.align.push(t.align);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -312,7 +385,9 @@ impl UITextStore {
         self.metallic.swap_remove(d);
         self.roughness.swap_remove(d);
         self.align.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -345,15 +420,28 @@ pub struct UISliderStore {
 }
 
 impl UISliderStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, s: UISlider) {
         if let Some(d) = self.dense_of(e) {
-            self.entity[d] = e; self.min[d] = s.min; self.max[d] = s.max;
-            self.value[d] = s.value.clamp(s.min, s.max); self.target_param[d] = s.target_param;
-            self.fill_entity[d] = s.fill_entity; self.knob_entity[d] = s.knob_entity;
+            self.entity[d] = e;
+            self.min[d] = s.min;
+            self.max[d] = s.max;
+            self.value[d] = s.value.clamp(s.min, s.max);
+            self.target_param[d] = s.target_param;
+            self.fill_entity[d] = s.fill_entity;
+            self.knob_entity[d] = s.knob_entity;
             self.value_text_entity[d] = s.value_text_entity;
             return;
         }
@@ -369,7 +457,10 @@ impl UISliderStore {
         self.value_text_entity.push(s.value_text_entity);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -381,7 +472,9 @@ impl UISliderStore {
         self.fill_entity.swap_remove(d);
         self.knob_entity.swap_remove(d);
         self.value_text_entity.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -426,14 +519,26 @@ pub struct UIButtonStore {
 }
 
 impl UIButtonStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, b: UIButton) {
         if let Some(d) = self.dense_of(e) {
-            self.entity[d] = e; self.action[d] = b.action; self.image_entity[d] = b.image_entity;
-            self.base_color[d] = b.base_color; self.base_emissive[d] = b.base_emissive;
+            self.entity[d] = e;
+            self.action[d] = b.action;
+            self.image_entity[d] = b.image_entity;
+            self.base_color[d] = b.base_color;
+            self.base_emissive[d] = b.base_emissive;
             return;
         }
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
@@ -446,7 +551,10 @@ impl UIButtonStore {
         self.base_emissive.push(b.base_emissive);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -456,11 +564,12 @@ impl UIButtonStore {
         self.image_entity.swap_remove(d);
         self.base_color.swap_remove(d);
         self.base_emissive.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
-
 
 // ------------------------------------------------------------------ UIDraggable (SoA, v16)
 
@@ -475,7 +584,12 @@ pub struct UIDraggable {
 }
 impl Default for UIDraggable {
     fn default() -> Self {
-        UIDraggable { target: Entity::NULL, enabled: true, face_camera: false, damping: 0.0 }
+        UIDraggable {
+            target: Entity::NULL,
+            enabled: true,
+            face_camera: false,
+            damping: 0.0,
+        }
     }
 }
 
@@ -491,10 +605,19 @@ pub struct UIDraggableStore {
 }
 
 impl UIDraggableStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn get(&self, e: Entity) -> Option<UIDraggable> {
         self.dense_of(e).map(|d| UIDraggable {
             target: self.target[d],
@@ -521,7 +644,10 @@ impl UIDraggableStore {
         self.damping.push(c.damping.max(0.0));
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -530,7 +656,9 @@ impl UIDraggableStore {
         self.enabled.swap_remove(d);
         self.face_camera.swap_remove(d);
         self.damping.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -584,10 +712,19 @@ pub struct UIScrollViewStore {
 }
 
 impl UIScrollViewStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn get(&self, e: Entity) -> Option<UIScrollView> {
         self.dense_of(e).map(|d| UIScrollView {
             scroll_y: self.scroll_y[d],
@@ -625,7 +762,10 @@ impl UIScrollViewStore {
         self.enabled.push(s.enabled as u8);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -637,7 +777,9 @@ impl UIScrollViewStore {
         self.damping.swap_remove(d);
         self.sensitivity.swap_remove(d);
         self.enabled.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
     #[inline]
@@ -645,7 +787,6 @@ impl UIScrollViewStore {
         (self.content_height[d] - self.viewport_height[d]).max(0.0)
     }
 }
-
 
 // ------------------------------------------------------------------ Declarative ErasedStore reflection
 
@@ -732,4 +873,3 @@ crate::impl_erased_store!(
             set(|s, d, v| { s.sensitivity[d] = v.as_f32().clamp(0.1, 5.0); }),
     }
 );
-

@@ -73,7 +73,9 @@ pub(super) struct VoxelCounts {
 }
 
 #[inline]
-pub(super) fn c4(c: [f32; 3], w: f32) -> [f32; 4] { [c[0], c[1], c[2], w] }
+pub(super) fn c4(c: [f32; 3], w: f32) -> [f32; 4] {
+    [c[0], c[1], c[2], w]
+}
 
 pub struct UniformsData {
     pub uniforms: Uniforms,
@@ -85,9 +87,17 @@ pub struct UniformsData {
 /// Clamped to [1e-3, 1e3] so extreme micro/giant player proportions stay numerically stable.
 #[inline]
 pub fn compute_effective_gi_scale(player_scale: f32, gi: &GlobalIllumination) -> f32 {
-    let manual = if gi.gi_scale.is_finite() && gi.gi_scale > 0.0 { gi.gi_scale } else { 1.0 };
+    let manual = if gi.gi_scale.is_finite() && gi.gi_scale > 0.0 {
+        gi.gi_scale
+    } else {
+        1.0
+    };
     let base = if gi.scale_aware {
-        let ps = if player_scale.is_finite() && player_scale > 0.0 { player_scale } else { 1.0 };
+        let ps = if player_scale.is_finite() && player_scale > 0.0 {
+            player_scale
+        } else {
+            1.0
+        };
         ps * manual
     } else {
         manual
@@ -188,7 +198,12 @@ pub fn build_uniforms(
     let n = (snap.light_count as usize).min(MAX_LIGHTS);
     for i in 0..n {
         let l = &snap.lights[i];
-        lights_dir[i] = [l.dir_to_light[0], l.dir_to_light[1], l.dir_to_light[2], l.intensity.max(0.0)];
+        lights_dir[i] = [
+            l.dir_to_light[0],
+            l.dir_to_light[1],
+            l.dir_to_light[2],
+            l.intensity.max(0.0),
+        ];
         lights_col[i] = c4(l.color, 0.0);
     }
 
@@ -219,7 +234,12 @@ pub fn build_uniforms(
         sky_rim: c4(k.rim_softbox, k.rim_intensity),
         sky_strip: c4(k.strip, k.strip_intensity),
         sky_floor: c4(k.floor_bounce, k.floor_bounce_intensity),
-        sky_params: [k.intensity.max(0.0), k.ibl_intensity.max(0.0), k.floor_darkening, k.key_sharpness],
+        sky_params: [
+            k.intensity.max(0.0),
+            k.ibl_intensity.max(0.0),
+            k.floor_darkening,
+            k.key_sharpness,
+        ],
         gi_params0: [
             if g.enabled { 1.0 } else { 0.0 },
             g.voxel_diffuse_intensity.max(0.0),
@@ -239,7 +259,8 @@ pub fn build_uniforms(
             g.ssr_border_fade.clamp(0.01, 0.45),
         ],
         gi_params3: {
-            let eff_extent = (g.voxel_world_extent.clamp(2.0, 128.0) * gi_scale).clamp(2e-3, 128_000.0);
+            let eff_extent =
+                (g.voxel_world_extent.clamp(2.0, 128.0) * gi_scale).clamp(2e-3, 128_000.0);
             let vc = compute_snapped_voxel_center(eye, fwd, eff_extent);
             [g.specular_occlusion_strength.max(0.0), vc.x, vc.y, vc.z]
         },
@@ -256,7 +277,11 @@ pub fn build_uniforms(
             0.0,
         ],
     };
-    UniformsData { uniforms: u, view_proj: vp, eye }
+    UniformsData {
+        uniforms: u,
+        view_proj: vp,
+        eye,
+    }
 }
 
 pub(super) struct GpuMesh {
@@ -277,7 +302,11 @@ pub(super) fn upload(device: &wgpu::Device, m: &mesh::Mesh) -> GpuMesh {
         contents: bytemuck::cast_slice(&m.idx),
         usage: wgpu::BufferUsages::INDEX,
     });
-    GpuMesh { vb, ib, count: m.idx.len() as u32 }
+    GpuMesh {
+        vb,
+        ib,
+        count: m.idx.len() as u32,
+    }
 }
 
 pub(super) fn make_2d_tex(
@@ -291,7 +320,11 @@ pub(super) fn make_2d_tex(
 ) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        },
         mip_level_count: mips,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -303,10 +336,21 @@ pub(super) fn make_2d_tex(
     (tex, view)
 }
 
-pub(super) fn make_voxel_tex(device: &wgpu::Device, label: &str) -> (wgpu::Texture, wgpu::TextureView, [wgpu::TextureView; VOXEL_MIPS as usize]) {
+pub(super) fn make_voxel_tex(
+    device: &wgpu::Device,
+    label: &str,
+) -> (
+    wgpu::Texture,
+    wgpu::TextureView,
+    [wgpu::TextureView; VOXEL_MIPS as usize],
+) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: VOXEL_DIM, height: VOXEL_DIM, depth_or_array_layers: VOXEL_DIM },
+        size: wgpu::Extent3d {
+            width: VOXEL_DIM,
+            height: VOXEL_DIM,
+            depth_or_array_layers: VOXEL_DIM,
+        },
         mip_level_count: VOXEL_MIPS,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
@@ -325,23 +369,41 @@ pub(super) fn make_voxel_tex(device: &wgpu::Device, label: &str) -> (wgpu::Textu
     (tex, full, mips)
 }
 
-pub(super) fn bgl_uniform(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn bgl_uniform(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     }
 }
-pub(super) fn bgl_storage_ro(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn bgl_storage_ro(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     }
 }
-pub(super) fn bgl_tex2d(binding: u32, visibility: wgpu::ShaderStages, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn bgl_tex2d(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    filterable: bool,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -353,7 +415,11 @@ pub(super) fn bgl_tex2d(binding: u32, visibility: wgpu::ShaderStages, filterable
         count: None,
     }
 }
-pub(super) fn bgl_tex3d(binding: u32, visibility: wgpu::ShaderStages, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn bgl_tex3d(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    filterable: bool,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -365,7 +431,11 @@ pub(super) fn bgl_tex3d(binding: u32, visibility: wgpu::ShaderStages, filterable
         count: None,
     }
 }
-pub(super) fn bgl_storage_tex(binding: u32, dim: wgpu::TextureViewDimension, format: wgpu::TextureFormat) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn bgl_storage_tex(
+    binding: u32,
+    dim: wgpu::TextureViewDimension,
+    format: wgpu::TextureFormat,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -455,7 +525,10 @@ pub(super) fn create_fullscreen_pass(
     });
     (layout, pipe)
 }
-pub(super) fn bgl_sampler(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+pub(super) fn bgl_sampler(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
@@ -463,4 +536,3 @@ pub(super) fn bgl_sampler(binding: u32, visibility: wgpu::ShaderStages) -> wgpu:
         count: None,
     }
 }
-

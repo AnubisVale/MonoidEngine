@@ -20,17 +20,30 @@ pub enum EcsError {
     #[error("entity {:?} cannot be parented to itself", .0)]
     SelfParent(Entity),
 
-    #[error("parenting {:?} under {:?} would introduce a hierarchy cycle", child, parent)]
+    #[error(
+        "parenting {:?} under {:?} would introduce a hierarchy cycle",
+        child,
+        parent
+    )]
     ParentCycle { child: Entity, parent: Entity },
 
     #[error("entity {:?} is missing required component '{component}'", entity)]
-    MissingComponent { entity: Entity, component: &'static str },
+    MissingComponent {
+        entity: Entity,
+        component: &'static str,
+    },
 
     #[error("component '{component}' has no field at index {field_idx}")]
-    InvalidField { component: &'static str, field_idx: u8 },
+    InvalidField {
+        component: &'static str,
+        field_idx: u8,
+    },
 
     #[error("field '{component}.{field}' is read-only")]
-    ReadOnlyField { component: &'static str, field: &'static str },
+    ReadOnlyField {
+        component: &'static str,
+        field: &'static str,
+    },
 
     #[error("invalid value for '{field}': {reason}")]
     InvalidValue { field: &'static str, reason: String },
@@ -139,7 +152,10 @@ pub enum EngineError {
     ThreadSpawn(#[source] std::io::Error),
 
     #[error("caught panic in '{context}': {message}")]
-    Panic { context: &'static str, message: String },
+    Panic {
+        context: &'static str,
+        message: String,
+    },
 }
 
 /// Convenience alias for the top-level engine error.
@@ -160,7 +176,10 @@ pub fn extract_panic_message(payload: &(dyn Any + Send)) -> String {
 }
 
 /// Execute f inside catch_unwind, converting any panic into EngineError::Panic.
-pub fn catch_panic<T>(context: &'static str, f: impl FnOnce() -> T + UnwindSafe) -> MonoidResult<T> {
+pub fn catch_panic<T>(
+    context: &'static str,
+    f: impl FnOnce() -> T + UnwindSafe,
+) -> MonoidResult<T> {
     catch_unwind(f).map_err(|payload| {
         let message = extract_panic_message(payload.as_ref());
         EngineError::Panic { context, message }
@@ -174,16 +193,34 @@ mod tests {
 
     #[test]
     fn ecs_error_display_and_into_engine_error() {
-        let e = Entity { index: 3, generation: 1 };
-        let parent = Entity { index: 7, generation: 2 };
+        let e = Entity {
+            index: 3,
+            generation: 1,
+        };
+        let parent = Entity {
+            index: 7,
+            generation: 2,
+        };
         let cases: Vec<EcsError> = vec![
             EcsError::DeadEntity(e),
             EcsError::SelfParent(e),
             EcsError::ParentCycle { child: e, parent },
-            EcsError::MissingComponent { entity: e, component: "Transform" },
-            EcsError::InvalidField { component: "Camera", field_idx: 9 },
-            EcsError::ReadOnlyField { component: "LocomotionController", field: "grounded" },
-            EcsError::InvalidValue { field: "fov_deg", reason: "must be finite".into() },
+            EcsError::MissingComponent {
+                entity: e,
+                component: "Transform",
+            },
+            EcsError::InvalidField {
+                component: "Camera",
+                field_idx: 9,
+            },
+            EcsError::ReadOnlyField {
+                component: "LocomotionController",
+                field: "grounded",
+            },
+            EcsError::InvalidValue {
+                field: "fov_deg",
+                reason: "must be finite".into(),
+            },
         ];
         for err in cases {
             let msg = err.to_string();
@@ -196,7 +233,11 @@ mod tests {
 
     #[test]
     fn physics_renderer_graph_logging_error_conversions() {
-        let p: MonoidError = PhysicsError::InvalidShape { shape: "Box", detail: "negative half_extents".into() }.into();
+        let p: MonoidError = PhysicsError::InvalidShape {
+            shape: "Box",
+            detail: "negative half_extents".into(),
+        }
+        .into();
         assert!(p.to_string().contains("Box"));
         let p2: MonoidError = PhysicsError::DegenerateSimplex.into();
         assert!(p2.to_string().contains("degenerate simplex"));
@@ -205,7 +246,9 @@ mod tests {
         let p4: MonoidError = PhysicsError::MissingCollider(Entity::NULL).into();
         assert!(p4.to_string().contains("no collider"));
 
-        let rg = RenderGraphError::CycleDetected { involved: vec!["a", "b"] };
+        let rg = RenderGraphError::CycleDetected {
+            involved: vec!["a", "b"],
+        };
         let re: RendererError = rg.clone().into();
         assert!(re.to_string().contains("cycle"));
         let top_rg: MonoidError = rg.into();
@@ -225,10 +268,17 @@ mod tests {
         }
 
         let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let l1: MonoidError = LoggingError::CreateDir { path: PathBuf::from("/no"), source: io_err }.into();
+        let l1: MonoidError = LoggingError::CreateDir {
+            path: PathBuf::from("/no"),
+            source: io_err,
+        }
+        .into();
         assert!(l1.to_string().contains("/no"));
         let io_err2 = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
-        let l2 = LoggingError::OpenLogFile { path: PathBuf::from("/no/monoid.log"), source: io_err2 };
+        let l2 = LoggingError::OpenLogFile {
+            path: PathBuf::from("/no/monoid.log"),
+            source: io_err2,
+        };
         assert!(l2.to_string().contains("monoid.log"));
         let io_err3 = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe");
         let l3 = LoggingError::WriteLog { source: io_err3 };

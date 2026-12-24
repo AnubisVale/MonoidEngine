@@ -19,7 +19,9 @@ pub struct InputBridge {
 }
 
 fn atomic_add_f32(a: &AtomicU32, v: f32) {
-    if v == 0.0 || !v.is_finite() { return; }
+    if v == 0.0 || !v.is_finite() {
+        return;
+    }
     let mut cur = a.load(Ordering::Relaxed);
     loop {
         let new = (f32::from_bits(cur) + v).to_bits();
@@ -42,9 +44,17 @@ pub struct InputFrame {
 }
 
 impl InputBridge {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
     pub fn set_move_axes(&self, x: f32, y: f32) {
-        let c = |v: f32| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+        let c = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         self.move_x.store(c(x).to_bits(), Ordering::Release);
         self.move_y.store(c(y).to_bits(), Ordering::Release);
     }
@@ -53,13 +63,25 @@ impl InputBridge {
         atomic_add_f32(&self.look_dy, pitch);
     }
     pub fn set_vertical(&self, v: f32) {
-        let c = if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+        let c = if v.is_finite() {
+            v.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         self.vertical.store(c.to_bits(), Ordering::Release);
     }
-    pub fn set_sprint(&self, held: bool) { self.sprint.store(held, Ordering::Release); }
-    pub fn request_jump(&self) { self.jump.store(true, Ordering::Release); }
-    pub fn request_cycle_mode(&self) { self.cycle_mode.store(true, Ordering::Release); }
-    pub fn request_reset(&self) { self.reset.store(true, Ordering::Release); }
+    pub fn set_sprint(&self, held: bool) {
+        self.sprint.store(held, Ordering::Release);
+    }
+    pub fn request_jump(&self) {
+        self.jump.store(true, Ordering::Release);
+    }
+    pub fn request_cycle_mode(&self) {
+        self.cycle_mode.store(true, Ordering::Release);
+    }
+    pub fn request_reset(&self) {
+        self.reset.store(true, Ordering::Release);
+    }
     /// Engine side: read axes, take (and zero) accumulated look deltas and edge flags.
     pub fn drain(&self) -> InputFrame {
         InputFrame {

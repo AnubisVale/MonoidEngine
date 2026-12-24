@@ -64,12 +64,13 @@ When in doubt, update `AGENTS.md`. An outdated handbook is treated as a bug.
 ├── README.md                  # User-facing overview
 ├── LICENSE                    # MIT
 ├── build.sh                   # Host tests, Android cross-compile, APK packaging + signing
-├── rust-toolchain.toml        # Pinned Rust toolchain (1.85.1) + clippy
+├── rust-toolchain.toml        # Pinned Rust toolchain (1.85.1) + clippy + rustfmt
 ├── codecov.yml                # Coverage targets (>=75% unit, >=50% integration)
-├── .githooks/pre-commit       # Versioned hook: rustc -D warnings + clippy::all on host (+ Android target)
-├── .github/workflows/ci.yml   # CI: rustc + clippy (host + aarch64-linux-android), tests, coverage
+├── .githooks/pre-commit       # Versioned hook: <1,000-line .rs check, cargo fmt --check, rustc -D warnings + clippy::all (host + Android target)
+├── .github/workflows/ci.yml   # CI: fmt + file length, rustc + clippy (host + aarch64-linux-android), tests, coverage
 ├── scripts/
 │   ├── install-hooks.sh       # git config core.hooksPath .githooks
+│   ├── check-file-length.sh   # Fails if any rust/src or rust/tests .rs file has >= 1,000 lines
 │   └── coverage.sh            # cargo-llvm-cov unit/integration/combined coverage gate
 ├── android/
 │   ├── AndroidManifest.xml    # com.styx.pbrviz, label MonoidEngine, versionCode/versionName
@@ -88,12 +89,16 @@ When in doubt, update `AGENTS.md`. An outdated handbook is treated as a bug.
 | Path | Responsibility |
 | --- | --- |
 | `lib.rs` | Crate root and module declarations |
-| `engine.rs` | 120 Hz `ecs-engine` simulation thread, scene setup, `RenderSnapshot` extraction (incl. `instance_meshes`, `Arc<MeshTableSnapshot>`) |
+| `engine.rs` | Engine module root: constants, `InstanceData`, `MeshDrawBatch`, `RenderSnapshot`, `EngineHandle` |
+| `engine/scene.rs` | `SceneEntities` and default scene construction (`spawn_scene`) |
+| `engine/thread.rs` | `ecs-engine` thread body (`engine_main`), snapshot publishing, `fill_snapshot`, player reset |
 | `android.rs` | JNI entry points (`Java_com_styx_pbrviz_NativeBridge_*`), each wrapped in `guard_boundary` |
 | `ecs/mod.rs` | Sparse-set SoA ECS module root |
 | `ecs/entity.rs` | Generational `Entity` pool, sparse-set helpers |
 | `ecs/registry.rs` | `ComponentRegistry`, `ComponentId`, 128-bit `ComponentMask`, `ErasedStore` trait, `split_2_mut`…`split_5_mut` |
-| `ecs/world.rs` | `World`: entity pool, registry, presence masks, `BuiltinIds`, `World::meshes: MeshAssets` |
+| `ecs/world.rs` | `World`: entity pool, registry, presence masks, `BuiltinIds`, `World::meshes: MeshAssets`, lifecycle, insert/remove helpers |
+| `ecs/world/accessors.rs` | Built-in O(1) `World` store accessors backed by cached `BuiltinIds` |
+| `ecs/world/tests.rs` | `World` unit tests |
 | `ecs/stores.rs` | Built-in core stores (`Transform`, `Spinner`, `Button`, `UserInput`, `CharacterController`, `MeshRenderer`, …) |
 | `ecs/hierarchy.rs` | Bidirectional intrusive SoA `Parenting` hierarchy |
 | `ecs/macros.rs` | `define_soa_store!`, `define_packed_store!`, `impl_erased_store!` |
@@ -105,22 +110,32 @@ When in doubt, update `AGENTS.md`. An outdated handbook is treated as a bug.
 | `mesh/assets.rs` | `MeshAssets` slotmap, `BuiltinMeshes`, `MeshTableSnapshot` |
 | `mesh/primitives.rs` | `ProceduralMesh` descriptors and generators (`generate_box`, `generate_quad`, `generate_cylinder`, `generate_sphere`, `generate_capsule`, `generate_mesh`) |
 | `mesh/chamfer.rs` | Chamfered cube <-> diamond morph mesh and exact SDF |
-| `renderer/mod.rs`, `renderer/core.rs` | wgpu device, surface, multi-pass PBR + GI renderer, GPU mesh sync/batching |
+| `renderer/mod.rs` | Renderer module root and re-exports |
+| `renderer/core.rs` | `Renderer` lifecycle (`attach`/`detach`/`resize`), `SurfaceState`, and `render()` frame execution |
+| `renderer/core/device.rs` | wgpu `Core`: adapter/device request, samplers, buffers, render/compute pipelines (`ensure_core`) |
+| `renderer/core/targets.rs` | `GiTargets` (G-buffer, Hi-Z, half-res GI, HDR history) and voxel-injection bind groups |
+| `renderer/core/mesh_cache.rs` | GPU mesh table cache (`GpuMeshEntry`) and `sync_gpu_meshes` |
 | `renderer/uniforms.rs` | GPU uniform layouts and builders |
 | `render_graph.rs` | Declarative render graph (hazard synthesis, topo sort, dead-pass culling) |
 | `physics/mod.rs` | Physics module root |
 | `physics/colliders.rs` | `BoxCollider`, `SphereCollider`, `CapsuleCollider` stores + reflection |
-| `physics/gjk_epa.rs` | Broadphase AABBs, analytical fast paths (incl. Capsule–OBB 12-axis SAT), GJK + EPA |
+| `physics/gjk_epa.rs` | Broadphase AABBs, `ConvexShape`, `ContactManifold`, `collide_shapes` dispatch |
+| `physics/gjk_epa/analytical.rs` | Analytical narrowphase fast paths (incl. Capsule–OBB 12-axis SAT) |
+| `physics/gjk_epa/narrowphase.rs` | 3D GJK + EPA narrowphase and `EpaScratch` |
 | `physics/world.rs` | World collider collection (with ancestor transform composition), `move_and_slide` |
 | `locomotion.rs` | `LocomotionController` and modes (Walk, Fly, NoClip, ZeroG) |
 | `inspector/mod.rs` | In-world Inspector module root |
 | `inspector/reflect.rs` | Generic reflection bridge over the `ErasedStore` registry |
-| `inspector/ui_builder.rs` | Two-pane Inspector canvas, hierarchy, live tick |
+| `inspector/ui_builder.rs` | `InspectorState`, hierarchy builder, `rebuild_inspector_ui`, live tick |
+| `inspector/ui_builder/canvas.rs` | Two-pane Inspector canvas construction and UI widget builders |
+| `inspector/ui_builder/rebuild.rs` | Dynamic breadcrumb, hierarchy, and property row rebuild |
 | `inspector/bridge.rs` | Lock-free keyboard edit mailbox / `FieldEdit` queue |
 | `inspector/name_store.rs` | Entity `NameStore` |
 | `ui/mod.rs` | In-world PBR UI module root |
 | `ui/stores.rs` | `Canvas`, `RectTransform`, `UIImage`, `UIText`, `UISlider`, `UIButton`, `UIDraggable`, `UIScrollView` |
-| `ui/systems.rs` | Depth-parallel UI layout, pointer interaction, scroll inertia, snapshot collection |
+| `ui/systems.rs` | UI systems module root: depth-parallel UI layout, re-exports, tests |
+| `ui/systems/pointer.rs` | UI pointer interaction, slider/button handling, scroll inertia |
+| `ui/systems/collect.rs` | UI snapshot collection (`collect_ui_instances`) |
 | `ui/pointer.rs` | UI instance layout, ray-canvas hit testing, SPSC pointer queue |
 | `ui/material_editor.rs` | Material parameter helpers |
 | `font_sdf.rs` | Embedded SDF font atlas (no external font files) |
@@ -145,6 +160,13 @@ parameterized by the `Skybox` ECS component.
 
 **Submodule hygiene:** large or unwieldy files MUST be split into clean submodule trees
 (`ecs/`, `inspector/`, `ui/`, `physics/`, `renderer/`, `mesh/`). Do not reintroduce monolith files.
+
+**File-length rule (standing):** every `.rs` file in `rust/src/**` and `rust/tests/**` MUST stay
+**strictly under 1,000 lines** (measured after `cargo fmt`). Split a file into cohesive submodules
+*before* it reaches 1,000 lines; a submodule file lives next to its parent (`foo.rs` + `foo/bar.rs`,
+or `foo/mod.rs` + `foo/bar.rs`). `scripts/check-file-length.sh` enforces this in `.githooks/pre-commit`
+and CI and fails when any file has `>= 1,000` lines. Splits MUST be behavior-preserving and keep the
+existing public paths (re-export moved public items from the parent module).
 
 ---
 
@@ -454,7 +476,7 @@ Use **reference-grade analytical algorithms**; do not replace them with coarse a
 ## 11. Testing, Coverage, Linting, Hooks & CI Gates
 
 ### Toolchain & lints
-- Toolchain pinned to **Rust 1.85.1** in `rust-toolchain.toml` (with clippy); CI uses the same version.
+- Toolchain pinned to **Rust 1.85.1** in `rust-toolchain.toml` (with clippy and rustfmt); CI uses the same version.
   Bump both together and fix newly surfaced lints.
 - `rust/Cargo.toml`: `[lints.clippy] all = "deny"` and `[lints.rust] warnings = "deny"`.
 - Every change MUST pass **both `rustc` (`-D warnings`) and `clippy::all`** with **0 warnings** on **both** targets:
@@ -465,6 +487,8 @@ Use **reference-grade analytical algorithms**; do not replace them with coarse a
   cargo clippy --all-targets -- -D clippy::all -D warnings
   cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
   ```
+- **Formatting:** all Rust code MUST be formatted with `cargo fmt --all` (run it before checking line
+  counts); `cargo fmt --all -- --check` MUST pass. Do not hand-format or add `rustfmt` overrides.
 - **Zero `#[allow(clippy::all)]`** (and no blanket warning suppression). Narrow, justified
   `#[allow(clippy::too_many_arguments)]` exists in a few places; do not widen it.
 
@@ -474,7 +498,7 @@ Use **reference-grade analytical algorithms**; do not replace them with coarse a
 - Must pass 100%:
   ```bash
   cd rust && RUSTFLAGS="-D warnings" cargo test
-  cd rust && cargo test --release
+  cd rust && RUSTFLAGS="-D warnings" cargo test --release
   ```
 - New features and bug fixes MUST add regression tests.
 
@@ -484,16 +508,21 @@ Use **reference-grade analytical algorithms**; do not replace them with coarse a
 
 ### Hooks & CI
 - Install hooks once per clone: `./scripts/install-hooks.sh` (sets `core.hooksPath=.githooks`).
-- `.githooks/pre-commit` runs `rustc` (`RUSTFLAGS="-D warnings" cargo check --all-targets`) and `clippy` on
+- `.githooks/pre-commit` runs, in order, `scripts/check-file-length.sh` (<1,000 lines per `.rs` file),
+  `cargo fmt --all -- --check`, `rustc` (`RUSTFLAGS="-D warnings" cargo check --all-targets`), and `clippy` on
   host (+ Android target if installed) when staged changes touch `rust/`, `.githooks/`, `.github/`, or
-  `scripts/install-hooks`. Do not bypass it with `--no-verify`.
-- `.github/workflows/ci.yml` runs on pushes and PRs to `main`: explicit `rustc` job (`-D warnings`, host +
+  `scripts/`. Do not bypass it with `--no-verify`.
+- `.github/workflows/ci.yml` runs on pushes and PRs to `main`: `format-and-length` job
+  (`cargo fmt --all -- --check` with the `rustfmt` component, plus `scripts/check-file-length.sh`),
+  explicit `rustc` job (`-D warnings`, host +
   Android target) and `clippy` job (`clippy::all -D warnings`, host + Android target), then debug + release
   tests (`RUSTFLAGS="-D warnings"`) and coverage upload to Codecov. **CI must be green** after pushing.
 
 ### Full local gate
 ```bash
 cd rust
+cargo fmt --all && cargo fmt --all -- --check
+cd .. && ./scripts/check-file-length.sh && cd rust
 RUSTFLAGS="-D warnings" cargo check --all-targets
 RUSTFLAGS="-D warnings" cargo check --all-targets --target aarch64-linux-android
 cargo clippy --all-targets -- -D clippy::all -D warnings

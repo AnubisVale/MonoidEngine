@@ -13,7 +13,10 @@ pub struct MeshHandle {
 
 impl MeshHandle {
     /// Sentinel invalid handle that never resolves to a live mesh asset.
-    pub const INVALID: Self = Self { index: u32::MAX, generation: 0 };
+    pub const INVALID: Self = Self {
+        index: u32::MAX,
+        generation: 0,
+    };
 
     #[inline]
     pub const fn new(index: u32, generation: u32) -> Self {

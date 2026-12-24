@@ -10,7 +10,10 @@ use super::stores::TransformStore;
 impl Entity {
     /// "No entity" sentinel used by hierarchy links.
     pub const NULL: Entity = Entity::INVALID;
-    #[inline] pub fn is_null(self) -> bool { self.index == NONE }
+    #[inline]
+    pub fn is_null(self) -> bool {
+        self.index == NONE
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -54,27 +57,55 @@ pub struct ParentingStore {
 impl Default for ParentingStore {
     fn default() -> Self {
         ParentingStore {
-            sparse: Vec::new(), dense_entities: Vec::new(), entity: Vec::new(), parent: Vec::new(), first_child: Vec::new(),
-            prev_sibling: Vec::new(), next_sibling: Vec::new(), child_count: Vec::new(), depth: Vec::new(),
-            dirty: true, revision: 0, level_ranges: Vec::new(), ordered_transform_dense: Vec::new(),
-            ordered_parent_transform_dense: Vec::new(), max_depth: 0, cached_transform_revision: u64::MAX,
-            scratch_bucket: Vec::new(), scratch_parent: Vec::new(), scratch_stack: Vec::new(),
+            sparse: Vec::new(),
+            dense_entities: Vec::new(),
+            entity: Vec::new(),
+            parent: Vec::new(),
+            first_child: Vec::new(),
+            prev_sibling: Vec::new(),
+            next_sibling: Vec::new(),
+            child_count: Vec::new(),
+            depth: Vec::new(),
+            dirty: true,
+            revision: 0,
+            level_ranges: Vec::new(),
+            ordered_transform_dense: Vec::new(),
+            ordered_parent_transform_dense: Vec::new(),
+            max_depth: 0,
+            cached_transform_revision: u64::MAX,
+            scratch_bucket: Vec::new(),
+            scratch_parent: Vec::new(),
+            scratch_stack: Vec::new(),
         }
     }
 }
 
 impl ParentingStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    #[inline]
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
         sparse_lookup(&self.sparse, e.index).filter(|&d| self.entity[d] == e)
     }
-    fn mark_dirty(&mut self) { self.dirty = true; self.revision = self.revision.wrapping_add(1); }
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
     /// Ensure e has a Parenting row (as an unattached root).
     pub fn ensure(&mut self, e: Entity) -> usize {
-        if let Some(d) = self.dense_of(e) { return d; }
-        if let Some(d) = sparse_lookup(&self.sparse, e.index) { self.remove_row(d); }
+        if let Some(d) = self.dense_of(e) {
+            return d;
+        }
+        if let Some(d) = sparse_lookup(&self.sparse, e.index) {
+            self.remove_row(d);
+        }
         let d = self.dense_entities.len();
         sparse_set(&mut self.sparse, e.index, d as u32);
         self.dense_entities.push(e.index);
@@ -99,21 +130,39 @@ impl ParentingStore {
         self.next_sibling.swap_remove(d);
         self.child_count.swap_remove(d);
         self.depth.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
     }
 
     pub fn parent_of(&self, e: Entity) -> Option<Entity> {
-        self.dense_of(e).map(|d| self.parent[d]).filter(|p| !p.is_null())
+        self.dense_of(e)
+            .map(|d| self.parent[d])
+            .filter(|p| !p.is_null())
     }
-    pub fn child_count_of(&self, e: Entity) -> u32 { self.dense_of(e).map(|d| self.child_count[d]).unwrap_or(0) }
-    pub fn depth_of(&self, e: Entity) -> u16 { self.dense_of(e).map(|d| self.depth[d]).unwrap_or(0) }
+    pub fn child_count_of(&self, e: Entity) -> u32 {
+        self.dense_of(e).map(|d| self.child_count[d]).unwrap_or(0)
+    }
+    pub fn depth_of(&self, e: Entity) -> u16 {
+        self.dense_of(e).map(|d| self.depth[d]).unwrap_or(0)
+    }
     pub fn children_of(&self, e: Entity) -> ChildrenIter<'_> {
-        let cur = self.dense_of(e).map(|d| self.first_child[d]).unwrap_or(Entity::NULL);
-        ChildrenIter { store: self, cur, remaining: self.child_count_of(e) }
+        let cur = self
+            .dense_of(e)
+            .map(|d| self.first_child[d])
+            .unwrap_or(Entity::NULL);
+        ChildrenIter {
+            store: self,
+            cur,
+            remaining: self.child_count_of(e),
+        }
     }
     /// Ancestors from the direct parent up to the root.
     pub fn ancestors_of(&self, e: Entity) -> AncestorsIter<'_> {
-        AncestorsIter { store: self, cur: self.parent_of(e).unwrap_or(Entity::NULL) }
+        AncestorsIter {
+            store: self,
+            cur: self.parent_of(e).unwrap_or(Entity::NULL),
+        }
     }
     /// All descendants (excluding e), depth-first pre-order.
     pub fn descendants_of(&self, e: Entity) -> Vec<Entity> {
@@ -128,23 +177,33 @@ impl ParentingStore {
         }
         out
     }
-    pub fn is_ancestor_of(&self, a: Entity, e: Entity) -> bool { self.ancestors_of(e).any(|x| x == a) }
+    pub fn is_ancestor_of(&self, a: Entity, e: Entity) -> bool {
+        self.ancestors_of(e).any(|x| x == a)
+    }
 
     /// O(1) unlink c from its parent's sibling list. Returns old parent (or NULL).
     fn unlink(&mut self, cd: usize) -> Entity {
         let p = self.parent[cd];
-        if p.is_null() { return Entity::NULL; }
+        if p.is_null() {
+            return Entity::NULL;
+        }
         let prev = self.prev_sibling[cd];
         let next = self.next_sibling[cd];
         if !prev.is_null() {
-            if let Some(pd) = self.dense_of(prev) { self.next_sibling[pd] = next; }
+            if let Some(pd) = self.dense_of(prev) {
+                self.next_sibling[pd] = next;
+            }
         } else if let Some(pd) = self.dense_of(p) {
             self.first_child[pd] = next;
         }
         if !next.is_null() {
-            if let Some(nd) = self.dense_of(next) { self.prev_sibling[nd] = prev; }
+            if let Some(nd) = self.dense_of(next) {
+                self.prev_sibling[nd] = prev;
+            }
         }
-        if let Some(pd) = self.dense_of(p) { self.child_count[pd] -= 1; }
+        if let Some(pd) = self.dense_of(p) {
+            self.child_count[pd] -= 1;
+        }
         self.parent[cd] = Entity::NULL;
         self.prev_sibling[cd] = Entity::NULL;
         self.next_sibling[cd] = Entity::NULL;
@@ -157,7 +216,9 @@ impl ParentingStore {
         self.prev_sibling[cd] = Entity::NULL;
         self.next_sibling[cd] = old_first;
         if !old_first.is_null() {
-            if let Some(fd) = self.dense_of(old_first) { self.prev_sibling[fd] = c; }
+            if let Some(fd) = self.dense_of(old_first) {
+                self.prev_sibling[fd] = c;
+            }
         }
         self.first_child[pd] = c;
         self.child_count[pd] += 1;
@@ -173,19 +234,35 @@ impl ParentingStore {
                 let mut c = self.first_child[ed];
                 while !c.is_null() {
                     stack.push((c, d.saturating_add(1)));
-                    c = self.dense_of(c).map(|x| self.next_sibling[x]).unwrap_or(Entity::NULL);
+                    c = self
+                        .dense_of(c)
+                        .map(|x| self.next_sibling[x])
+                        .unwrap_or(Entity::NULL);
                 }
             }
         }
         self.scratch_stack = stack;
     }
 
-    pub fn set_parent(&mut self, child: Entity, parent: Entity, entities: &EntityPool) -> Result<(), HierarchyError> {
-        if !entities.is_alive(child) || !entities.is_alive(parent) { return Err(HierarchyError::DeadEntity); }
-        if child == parent { return Err(HierarchyError::SelfParent); }
+    pub fn set_parent(
+        &mut self,
+        child: Entity,
+        parent: Entity,
+        entities: &EntityPool,
+    ) -> Result<(), HierarchyError> {
+        if !entities.is_alive(child) || !entities.is_alive(parent) {
+            return Err(HierarchyError::DeadEntity);
+        }
+        if child == parent {
+            return Err(HierarchyError::SelfParent);
+        }
         // cycle check: child must not be an ancestor of parent
-        if self.is_ancestor_of(child, parent) { return Err(HierarchyError::Cycle); }
-        if self.parent_of(child) == Some(parent) { return Ok(()); }
+        if self.is_ancestor_of(child, parent) {
+            return Err(HierarchyError::Cycle);
+        }
+        if self.parent_of(child) == Some(parent) {
+            return Ok(());
+        }
         let cd = self.ensure(child);
         let pd = self.ensure(parent);
         self.unlink(cd);
@@ -196,8 +273,13 @@ impl ParentingStore {
         Ok(())
     }
     pub fn detach_parent(&mut self, child: Entity) -> bool {
-        let cd = match self.dense_of(child) { Some(d) => d, None => return false };
-        if self.parent[cd].is_null() { return false; }
+        let cd = match self.dense_of(child) {
+            Some(d) => d,
+            None => return false,
+        };
+        if self.parent[cd].is_null() {
+            return false;
+        }
         self.unlink(cd);
         self.rebase_subtree(child, 0);
         self.mark_dirty();
@@ -206,11 +288,17 @@ impl ParentingStore {
     /// Remove e from the hierarchy: detach it from its parent, detach all its children (they become
     /// roots), then drop its row.
     pub fn remove_entity(&mut self, e: Entity) {
-        let d = match self.dense_of(e) { Some(d) => d, None => return };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return,
+        };
         self.unlink(d);
         let mut c = self.first_child[d];
         while !c.is_null() {
-            let next = self.dense_of(c).map(|x| self.next_sibling[x]).unwrap_or(Entity::NULL);
+            let next = self
+                .dense_of(c)
+                .map(|x| self.next_sibling[x])
+                .unwrap_or(Entity::NULL);
             if let Some(cd) = self.dense_of(c) {
                 self.parent[cd] = Entity::NULL;
                 self.prev_sibling[cd] = Entity::NULL;
@@ -226,12 +314,16 @@ impl ParentingStore {
 
     /// Rebuild the depth-bucketed propagation order if the hierarchy or transform set changed.
     pub fn ensure_order(&mut self, transforms: &TransformStore) {
-        if !self.dirty && self.cached_transform_revision == transforms.revision { return; }
+        if !self.dirty && self.cached_transform_revision == transforms.revision {
+            return;
+        }
         let n = transforms.len();
         let mut bucket = std::mem::take(&mut self.scratch_bucket);
         let mut pbuf = std::mem::take(&mut self.scratch_parent);
-        bucket.clear(); pbuf.clear();
-        bucket.resize(n, 0); pbuf.resize(n, NONE);
+        bucket.clear();
+        pbuf.clear();
+        bucket.resize(n, 0);
+        pbuf.resize(n, NONE);
         let mut max_depth = 0usize;
         let mut counts: Vec<usize> = vec![0; 1];
         for t in 0..n {
@@ -240,13 +332,18 @@ impl ParentingStore {
             let depth = pd.map(|d| self.depth[d] as usize).unwrap_or(0);
             bucket[t] = depth as u32;
             max_depth = max_depth.max(depth);
-            if counts.len() <= depth { counts.resize(depth + 1, 0); }
+            if counts.len() <= depth {
+                counts.resize(depth + 1, 0);
+            }
             counts[depth] += 1;
             // nearest ancestor that owns a Transform
             if let Some(d) = pd {
                 let mut p = self.parent[d];
                 while !p.is_null() {
-                    if let Some(pt) = transforms.dense_of(p) { pbuf[t] = pt as u32; break; }
+                    if let Some(pt) = transforms.dense_of(p) {
+                        pbuf[t] = pt as u32;
+                        break;
+                    }
                     p = self.parent_of(p).unwrap_or(Entity::NULL);
                 }
             }
@@ -254,7 +351,10 @@ impl ParentingStore {
         let mut ranges = std::mem::take(&mut self.level_ranges);
         ranges.clear();
         let mut start = 0;
-        for &c in &counts { ranges.push(start..start + c); start += c; }
+        for &c in &counts {
+            ranges.push(start..start + c);
+            start += c;
+        }
         // counting sort into depth order (stable within a level)
         let mut cursor: Vec<usize> = ranges.iter().map(|r| r.start).collect();
         self.ordered_transform_dense.clear();
@@ -281,38 +381,67 @@ impl ParentingStore {
         for d in 0..self.len() {
             let e = self.entity[d];
             let kids: Vec<Entity> = self.children_of(e).collect();
-            if kids.len() != self.child_count[d] as usize { return Err(format!("child_count mismatch for {:?}", e)); }
+            if kids.len() != self.child_count[d] as usize {
+                return Err(format!("child_count mismatch for {:?}", e));
+            }
             let mut prev = Entity::NULL;
             for &k in &kids {
                 let kd = self.dense_of(k).ok_or("dead child link")?;
-                if self.parent[kd] != e { return Err("child parent mismatch".into()); }
-                if self.prev_sibling[kd] != prev { return Err("prev_sibling mismatch".into()); }
-                if self.depth[kd] != self.depth[d] + 1 { return Err("depth mismatch".into()); }
+                if self.parent[kd] != e {
+                    return Err("child parent mismatch".into());
+                }
+                if self.prev_sibling[kd] != prev {
+                    return Err("prev_sibling mismatch".into());
+                }
+                if self.depth[kd] != self.depth[d] + 1 {
+                    return Err("depth mismatch".into());
+                }
                 prev = k;
             }
-            if let Some(&last) = kids.last() { if !self.next_sibling[self.dense_of(last).unwrap()].is_null() { return Err("last next not null".into()); } }
-            if self.parent[d].is_null() && self.depth[d] != 0 { return Err("root depth nonzero".into()); }
+            if let Some(&last) = kids.last() {
+                if !self.next_sibling[self.dense_of(last).unwrap()].is_null() {
+                    return Err("last next not null".into());
+                }
+            }
+            if self.parent[d].is_null() && self.depth[d] != 0 {
+                return Err("root depth nonzero".into());
+            }
         }
         Ok(())
     }
 }
 
-pub struct ChildrenIter<'a> { store: &'a ParentingStore, cur: Entity, remaining: u32 }
+pub struct ChildrenIter<'a> {
+    store: &'a ParentingStore,
+    cur: Entity,
+    remaining: u32,
+}
 impl Iterator for ChildrenIter<'_> {
     type Item = Entity;
     fn next(&mut self) -> Option<Entity> {
-        if self.cur.is_null() || self.remaining == 0 { return None; }
+        if self.cur.is_null() || self.remaining == 0 {
+            return None;
+        }
         let e = self.cur;
         self.remaining -= 1;
-        self.cur = self.store.dense_of(e).map(|d| self.store.next_sibling[d]).unwrap_or(Entity::NULL);
+        self.cur = self
+            .store
+            .dense_of(e)
+            .map(|d| self.store.next_sibling[d])
+            .unwrap_or(Entity::NULL);
         Some(e)
     }
 }
-pub struct AncestorsIter<'a> { store: &'a ParentingStore, cur: Entity }
+pub struct AncestorsIter<'a> {
+    store: &'a ParentingStore,
+    cur: Entity,
+}
 impl Iterator for AncestorsIter<'_> {
     type Item = Entity;
     fn next(&mut self) -> Option<Entity> {
-        if self.cur.is_null() { return None; }
+        if self.cur.is_null() {
+            return None;
+        }
         let e = self.cur;
         self.cur = self.store.parent_of(e).unwrap_or(Entity::NULL);
         Some(e)
@@ -320,20 +449,42 @@ impl Iterator for AncestorsIter<'_> {
 }
 
 impl ErasedStore for ParentingStore {
-    fn as_any(&self) -> &dyn std::any::Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-    fn len(&self) -> usize { ParentingStore::len(self) }
-    fn contains_entity(&self, e: Entity) -> bool { self.dense_of(e).is_some() }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+    fn len(&self) -> usize {
+        ParentingStore::len(self)
+    }
+    fn contains_entity(&self, e: Entity) -> bool {
+        self.dense_of(e).is_some()
+    }
     fn remove_entity(&mut self, e: Entity) -> bool {
         let had = self.dense_of(e).is_some();
         self.remove_entity(e);
         had
     }
-    fn type_name(&self) -> &'static str { "Parenting" }
+    fn type_name(&self) -> &'static str {
+        "Parenting"
+    }
     fn field_schema(&self) -> &'static [FieldMeta] {
         const SCHEMA: &[FieldMeta] = &[
-            FieldMeta::read_only("depth", FieldKind::Int { min: 0, max: u16::MAX as i32 }),
-            FieldMeta::read_only("children", FieldKind::Int { min: 0, max: i32::MAX }),
+            FieldMeta::read_only(
+                "depth",
+                FieldKind::Int {
+                    min: 0,
+                    max: u16::MAX as i32,
+                },
+            ),
+            FieldMeta::read_only(
+                "children",
+                FieldKind::Int {
+                    min: 0,
+                    max: i32::MAX,
+                },
+            ),
         ];
         SCHEMA
     }

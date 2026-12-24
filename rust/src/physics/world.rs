@@ -80,8 +80,13 @@ pub fn collect_world_colliders(world: &World, out: &mut Vec<WorldColliderEntry>)
             continue;
         }
         let idx = world.box_colliders().dense_entities[i];
-        let e = Entity { index: idx, generation: world.entities.generations[idx as usize] };
-        let Some((scale, rot, pos)) = entity_world_trs(world, e) else { continue };
+        let e = Entity {
+            index: idx,
+            generation: world.entities.generations[idx as usize],
+        };
+        let Some((scale, rot, pos)) = entity_world_trs(world, e) else {
+            continue;
+        };
         let c = BoxCollider {
             center: world.box_colliders().center[i],
             half_extents: world.box_colliders().half_extents[i],
@@ -104,8 +109,13 @@ pub fn collect_world_colliders(world: &World, out: &mut Vec<WorldColliderEntry>)
             continue;
         }
         let idx = world.sphere_colliders().dense_entities[i];
-        let e = Entity { index: idx, generation: world.entities.generations[idx as usize] };
-        let Some((scale, rot, pos)) = entity_world_trs(world, e) else { continue };
+        let e = Entity {
+            index: idx,
+            generation: world.entities.generations[idx as usize],
+        };
+        let Some((scale, rot, pos)) = entity_world_trs(world, e) else {
+            continue;
+        };
         let c = SphereCollider {
             center: world.sphere_colliders().center[i],
             radius: world.sphere_colliders().radius[i],
@@ -128,8 +138,13 @@ pub fn collect_world_colliders(world: &World, out: &mut Vec<WorldColliderEntry>)
             continue;
         }
         let idx = world.capsule_colliders().dense_entities[i];
-        let e = Entity { index: idx, generation: world.entities.generations[idx as usize] };
-        let Some((scale, rot, pos)) = entity_world_trs(world, e) else { continue };
+        let e = Entity {
+            index: idx,
+            generation: world.entities.generations[idx as usize],
+        };
+        let Some((scale, rot, pos)) = entity_world_trs(world, e) else {
+            continue;
+        };
         let c = CapsuleCollider {
             center: world.capsule_colliders().center[i],
             radius: world.capsule_colliders().radius[i],
@@ -151,7 +166,13 @@ pub fn collect_world_colliders(world: &World, out: &mut Vec<WorldColliderEntry>)
 
 /// Build the mover's world-space convex shape at `pos`, checking Capsule -> Sphere -> Box
 /// and falling back to a compact 0.30 m sphere if the entity has no collider attached.
-pub fn entity_mover_shape(world: &World, e: Entity, pos: Vec3, rot: Quat, scale: Vec3) -> (ConvexShape, u32) {
+pub fn entity_mover_shape(
+    world: &World,
+    e: Entity,
+    pos: Vec3,
+    rot: Quat,
+    scale: Vec3,
+) -> (ConvexShape, u32) {
     if let Some(c) = world.capsule_colliders().get(e) {
         return (ConvexShape::from_capsule(&c, pos, rot, scale), c.layer_mask);
     }
@@ -161,7 +182,13 @@ pub fn entity_mover_shape(world: &World, e: Entity, pos: Vec3, rot: Quat, scale:
     if let Some(c) = world.box_colliders().get(e) {
         return (ConvexShape::from_box(&c, pos, rot, scale), c.layer_mask);
     }
-    (ConvexShape::Sphere { center: pos, radius: 0.30 }, DEFAULT_LAYER_MASK)
+    (
+        ConvexShape::Sphere {
+            center: pos,
+            radius: 0.30,
+        },
+        DEFAULT_LAYER_MASK,
+    )
 }
 
 /// Query all colliders (including triggers if `include_triggers`) overlapping `shape`.
@@ -273,7 +300,9 @@ pub fn move_and_slide(
 
         for _ in 0..4 {
             let cur_shape = base_shape_at_start.translated(pos - start_pos);
-            let Some(contact) = deepest_solid_contact(&cur_shape, mover_entity, layer_mask, entries, epa) else {
+            let Some(contact) =
+                deepest_solid_contact(&cur_shape, mover_entity, layer_mask, entries, epa)
+            else {
                 break;
             };
             hit_count += 1;
@@ -285,7 +314,9 @@ pub fn move_and_slide(
             if (was_grounded || grounded) && step_height > 1e-3 && is_wall_like {
                 let lifted_pos = pos + up * step_height;
                 let lifted_shape = base_shape_at_start.translated(lifted_pos - start_pos);
-                if deepest_solid_contact(&lifted_shape, mover_entity, layer_mask, entries, epa).is_none() {
+                if deepest_solid_contact(&lifted_shape, mover_entity, layer_mask, entries, epa)
+                    .is_none()
+                {
                     // Binary-search snap down onto the ledge within [0, step_height].
                     let mut lo = 0.0f32;
                     let mut hi = step_height;
@@ -295,7 +326,13 @@ pub fn move_and_slide(
                         let mid = 0.5 * (lo + hi);
                         let test_pos = lifted_pos - up * mid;
                         let test_shape = base_shape_at_start.translated(test_pos - start_pos);
-                        if let Some(m) = deepest_solid_contact(&test_shape, mover_entity, layer_mask, entries, epa) {
+                        if let Some(m) = deepest_solid_contact(
+                            &test_shape,
+                            mover_entity,
+                            layer_mask,
+                            entries,
+                            epa,
+                        ) {
                             hi = mid;
                             step_normal = m.normal;
                             landed = true;
@@ -328,7 +365,8 @@ pub fn move_and_slide(
                 // resolve gravity penetration purely vertically along `up` and cancel downward
                 // velocity without projecting gravity into sideways sliding velocity.
                 if vel_horiz.length_squared() < 1e-4 {
-                    let push_up = (contact.depth / n_dot_up.max(0.25)).min(contact.depth * 2.5) + 1e-4;
+                    let push_up =
+                        (contact.depth / n_dot_up.max(0.25)).min(contact.depth * 2.5) + 1e-4;
                     pos += up * push_up;
                     if vel_up_scalar < 0.0 {
                         vel -= up * vel_up_scalar;
@@ -371,7 +409,9 @@ pub fn move_and_slide(
     if !grounded && vel.dot(up) <= 0.05 {
         let probe_dist = if was_grounded { 0.04 } else { 0.02 };
         let probe_shape = base_shape_at_start.translated((pos - start_pos) - up * probe_dist);
-        if let Some(contact) = deepest_solid_contact(&probe_shape, mover_entity, layer_mask, entries, epa) {
+        if let Some(contact) =
+            deepest_solid_contact(&probe_shape, mover_entity, layer_mask, entries, epa)
+        {
             if contact.normal.dot(up) >= cos_max_slope {
                 if was_grounded && contact.depth < probe_dist {
                     let gap = (probe_dist - contact.depth).max(0.0);
@@ -386,43 +426,75 @@ pub fn move_and_slide(
         }
     }
 
-    SlideResult { pos, velocity: vel, grounded, ground_normal, hit_count }
+    SlideResult {
+        pos,
+        velocity: vel,
+        grounded,
+        ground_normal,
+        hit_count,
+    }
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::*;
     use crate::ecs::{Transform, World};
     use crate::error::PhysicsError;
+    use crate::physics::*;
     use glam::Vec3A;
 
     #[test]
     fn collider_validation_and_aabb_overlap() {
         assert!(validate_box_collider(&BoxCollider::default()).is_ok());
         assert!(matches!(
-            validate_box_collider(&BoxCollider { half_extents: [-1.0, 1.0, 1.0], ..Default::default() }),
+            validate_box_collider(&BoxCollider {
+                half_extents: [-1.0, 1.0, 1.0],
+                ..Default::default()
+            }),
             Err(PhysicsError::InvalidShape { shape: "Box", .. })
         ));
         assert_eq!(
-            validate_box_collider(&BoxCollider { layer_mask: 0, ..Default::default() }),
+            validate_box_collider(&BoxCollider {
+                layer_mask: 0,
+                ..Default::default()
+            }),
             Err(PhysicsError::InvalidLayerMask)
         );
         assert!(validate_sphere_collider(&SphereCollider::default()).is_ok());
         assert!(matches!(
-            validate_sphere_collider(&SphereCollider { radius: 0.0, ..Default::default() }),
-            Err(PhysicsError::InvalidShape { shape: "Sphere", .. })
+            validate_sphere_collider(&SphereCollider {
+                radius: 0.0,
+                ..Default::default()
+            }),
+            Err(PhysicsError::InvalidShape {
+                shape: "Sphere",
+                ..
+            })
         ));
         assert!(validate_capsule_collider(&CapsuleCollider::default()).is_ok());
         assert!(matches!(
-            validate_capsule_collider(&CapsuleCollider { radius: -0.1, ..Default::default() }),
-            Err(PhysicsError::InvalidShape { shape: "Capsule", .. })
+            validate_capsule_collider(&CapsuleCollider {
+                radius: -0.1,
+                ..Default::default()
+            }),
+            Err(PhysicsError::InvalidShape {
+                shape: "Capsule",
+                ..
+            })
         ));
 
-        let a = Aabb { min: Vec3::ZERO, max: Vec3::ONE };
-        let b = Aabb { min: Vec3::splat(0.5), max: Vec3::splat(1.5) };
-        let c = Aabb { min: Vec3::splat(2.0), max: Vec3::splat(3.0) };
+        let a = Aabb {
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+        };
+        let b = Aabb {
+            min: Vec3::splat(0.5),
+            max: Vec3::splat(1.5),
+        };
+        let c = Aabb {
+            min: Vec3::splat(2.0),
+            max: Vec3::splat(3.0),
+        };
         assert!(a.overlaps(&b));
         assert!(!a.overlaps(&c));
     }
@@ -430,15 +502,31 @@ mod tests {
     #[test]
     fn analytical_fast_paths_and_3d_gjk_epa_narrowphase() {
         let mut epa = EpaScratch::default();
-        let s1 = ConvexShape::Sphere { center: Vec3::ZERO, radius: 1.0 };
-        let s2 = ConvexShape::Sphere { center: Vec3::new(1.5, 0.0, 0.0), radius: 1.0 };
-        let s3 = ConvexShape::Sphere { center: Vec3::new(5.0, 0.0, 0.0), radius: 1.0 };
+        let s1 = ConvexShape::Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        };
+        let s2 = ConvexShape::Sphere {
+            center: Vec3::new(1.5, 0.0, 0.0),
+            radius: 1.0,
+        };
+        let s3 = ConvexShape::Sphere {
+            center: Vec3::new(5.0, 0.0, 0.0),
+            radius: 1.0,
+        };
         let m = collide_shapes(&s1, &s2, &mut epa).expect("overlapping spheres");
         assert!((m.depth - 0.5).abs() < 1e-3);
         assert!(collide_shapes(&s1, &s3, &mut epa).is_none());
 
-        let cap = ConvexShape::Capsule { a: Vec3::new(0.0, -0.5, 0.0), b: Vec3::new(0.0, 0.5, 0.0), radius: 0.4 };
-        let sp = ConvexShape::Sphere { center: Vec3::new(0.7, 0.0, 0.0), radius: 0.5 };
+        let cap = ConvexShape::Capsule {
+            a: Vec3::new(0.0, -0.5, 0.0),
+            b: Vec3::new(0.0, 0.5, 0.0),
+            radius: 0.4,
+        };
+        let sp = ConvexShape::Sphere {
+            center: Vec3::new(0.7, 0.0, 0.0),
+            radius: 0.5,
+        };
         let cs = collide_shapes(&cap, &sp, &mut epa).expect("capsule-sphere overlap");
         assert!(cs.depth > 0.15);
 
@@ -447,7 +535,10 @@ mod tests {
             axes: [Vec3::X, Vec3::Y, Vec3::Z],
             half_extents: Vec3::ONE,
         };
-        let sp_obb = ConvexShape::Sphere { center: Vec3::new(1.2, 0.0, 0.0), radius: 0.5 };
+        let sp_obb = ConvexShape::Sphere {
+            center: Vec3::new(1.2, 0.0, 0.0),
+            radius: 0.5,
+        };
         let so = collide_shapes(&sp_obb, &obb, &mut epa).expect("sphere-obb overlap");
         assert!((so.depth - 0.3).abs() < 1e-3);
 
@@ -469,28 +560,93 @@ mod tests {
     fn world_overlap_query_and_move_and_slide_step_up() {
         let mut w = World::default();
         let floor = w.spawn();
-        w.insert_transform(floor, Transform { pos: Vec3A::new(0.0, -0.5, 0.0), ..Default::default() });
-        w.insert_box_collider(floor, BoxCollider { half_extents: [10.0, 0.5, 10.0], ..Default::default() });
+        w.insert_transform(
+            floor,
+            Transform {
+                pos: Vec3A::new(0.0, -0.5, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_box_collider(
+            floor,
+            BoxCollider {
+                half_extents: [10.0, 0.5, 10.0],
+                ..Default::default()
+            },
+        );
 
         let step = w.spawn();
-        w.insert_transform(step, Transform { pos: Vec3A::new(2.0, 0.1, 0.0), ..Default::default() });
-        w.insert_box_collider(step, BoxCollider { half_extents: [1.0, 0.1, 2.0], ..Default::default() });
+        w.insert_transform(
+            step,
+            Transform {
+                pos: Vec3A::new(2.0, 0.1, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_box_collider(
+            step,
+            BoxCollider {
+                half_extents: [1.0, 0.1, 2.0],
+                ..Default::default()
+            },
+        );
 
         let trig = w.spawn();
-        w.insert_transform(trig, Transform { pos: Vec3A::new(0.0, 0.5, 0.0), ..Default::default() });
-        w.insert_sphere_collider(trig, SphereCollider { radius: 0.5, is_trigger: true, ..Default::default() });
+        w.insert_transform(
+            trig,
+            Transform {
+                pos: Vec3A::new(0.0, 0.5, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_sphere_collider(
+            trig,
+            SphereCollider {
+                radius: 0.5,
+                is_trigger: true,
+                ..Default::default()
+            },
+        );
 
         let mover = w.spawn();
-        w.insert_transform(mover, Transform { pos: Vec3A::new(0.0, 0.85, 0.0), ..Default::default() });
-        w.insert_capsule_collider(mover, CapsuleCollider { center: [0.0, -0.5, 0.0], radius: 0.3, half_height: 0.35, ..Default::default() });
+        w.insert_transform(
+            mover,
+            Transform {
+                pos: Vec3A::new(0.0, 0.85, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_capsule_collider(
+            mover,
+            CapsuleCollider {
+                center: [0.0, -0.5, 0.0],
+                radius: 0.3,
+                half_height: 0.35,
+                ..Default::default()
+            },
+        );
 
         let mut scratch = PhysicsScratch::default();
         collect_world_colliders(&w, &mut scratch.entries);
         assert_eq!(scratch.entries.len(), 4);
 
-        let (shape, mask) = entity_mover_shape(&w, mover, Vec3::new(0.0, 0.85, 0.0), Quat::IDENTITY, Vec3::ONE);
+        let (shape, mask) = entity_mover_shape(
+            &w,
+            mover,
+            Vec3::new(0.0, 0.85, 0.0),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        );
         let mut hits = Vec::new();
-        overlap_query(&shape, mover, mask, true, &scratch.entries, &mut scratch.epa, &mut hits);
+        overlap_query(
+            &shape,
+            mover,
+            mask,
+            true,
+            &scratch.entries,
+            &mut scratch.epa,
+            &mut hits,
+        );
         assert!(hits.iter().any(|&(e, _)| e == trig));
 
         let res = move_and_slide(
@@ -527,7 +683,11 @@ mod tests {
             radius: 0.30,
         };
         let m_top = collide_shapes(&cap_top, &obb, &mut epa).expect("top face hit");
-        assert!((m_top.normal - Vec3::Y).length() < 1e-4, "normal={:?}", m_top.normal);
+        assert!(
+            (m_top.normal - Vec3::Y).length() < 1e-4,
+            "normal={:?}",
+            m_top.normal
+        );
         assert!((m_top.depth - 0.05).abs() < 1e-4, "depth={}", m_top.depth);
 
         // 2. Capsule touching top +X edge (overhanging by 0.15 m, bottom sphere center at y = 1.20):
@@ -539,8 +699,17 @@ mod tests {
         };
         let m_edge = collide_shapes(&cap_edge, &obb, &mut epa).expect("top edge hit");
         let exp_n = Vec3::new(0.15, 0.20, 0.0).normalize();
-        assert!((m_edge.normal - exp_n).length() < 1e-4, "edge normal={:?} exp={:?}", m_edge.normal, exp_n);
-        assert!((m_edge.depth - 0.05).abs() < 1e-4, "edge depth={}", m_edge.depth);
+        assert!(
+            (m_edge.normal - exp_n).length() < 1e-4,
+            "edge normal={:?} exp={:?}",
+            m_edge.normal,
+            exp_n
+        );
+        assert!(
+            (m_edge.depth - 0.05).abs() < 1e-4,
+            "edge depth={}",
+            m_edge.depth
+        );
 
         // 3. Capsule touching corner (1, 1, 1):
         let cap_corner = ConvexShape::Capsule {
@@ -561,7 +730,11 @@ mod tests {
             radius: 0.30,
         };
         let m_in = collide_shapes(&cap_inside, &obb, &mut epa).expect("interior hit");
-        assert!((m_in.normal - Vec3::Y).length() < 1e-4, "in normal={:?}", m_in.normal);
+        assert!(
+            (m_in.normal - Vec3::Y).length() < 1e-4,
+            "in normal={:?}",
+            m_in.normal
+        );
         assert!((m_in.depth - 0.40).abs() < 1e-4, "in depth={}", m_in.depth);
 
         // 5. Arbitrarily rotated OBB: translating capsule by normal * (depth + 1e-3) separates cleanly.
@@ -579,7 +752,10 @@ mod tests {
         let m_rot = collide_shapes(&cap_rot, &obb_rot, &mut epa).expect("rotated obb hit");
         assert!(m_rot.depth > 0.0);
         let separated = cap_rot.translated(m_rot.normal * (m_rot.depth + 1e-3));
-        assert!(collide_shapes(&separated, &obb_rot, &mut epa).is_none(), "MTV must separate shapes");
+        assert!(
+            collide_shapes(&separated, &obb_rot, &mut epa).is_none(),
+            "MTV must separate shapes"
+        );
 
         // 6. Symmetric OBB-vs-Capsule returns negated normal.
         let m_sym = collide_shapes(&obb, &cap_top, &mut epa).expect("obb-capsule sym");
@@ -593,7 +769,11 @@ mod tests {
             radius: 0.25,
         };
         let m_cc = collide_shapes(&cap_top, &cap2, &mut epa).expect("capsule-capsule hit");
-        assert!((m_cc.normal - Vec3::NEG_X).length() < 1e-4, "cc normal={:?}", m_cc.normal);
+        assert!(
+            (m_cc.normal - Vec3::NEG_X).length() < 1e-4,
+            "cc normal={:?}",
+            m_cc.normal
+        );
         assert!((m_cc.depth - 0.30).abs() < 1e-4, "cc depth={}", m_cc.depth);
     }
 
@@ -602,24 +782,80 @@ mod tests {
         let mut w = World::default();
         // Floor + two orthogonal walls forming a 90-degree corner at x = -1, z = -1.
         let floor = w.spawn();
-        w.insert_transform(floor, Transform { pos: Vec3A::new(0.0, -0.5, 0.0), ..Default::default() });
-        w.insert_box_collider(floor, BoxCollider { half_extents: [10.0, 0.5, 10.0], ..Default::default() });
+        w.insert_transform(
+            floor,
+            Transform {
+                pos: Vec3A::new(0.0, -0.5, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_box_collider(
+            floor,
+            BoxCollider {
+                half_extents: [10.0, 0.5, 10.0],
+                ..Default::default()
+            },
+        );
 
         let wall_x = w.spawn();
-        w.insert_transform(wall_x, Transform { pos: Vec3A::new(-1.5, 1.0, 0.0), ..Default::default() });
-        w.insert_box_collider(wall_x, BoxCollider { half_extents: [0.5, 1.5, 5.0], ..Default::default() });
+        w.insert_transform(
+            wall_x,
+            Transform {
+                pos: Vec3A::new(-1.5, 1.0, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_box_collider(
+            wall_x,
+            BoxCollider {
+                half_extents: [0.5, 1.5, 5.0],
+                ..Default::default()
+            },
+        );
 
         let wall_z = w.spawn();
-        w.insert_transform(wall_z, Transform { pos: Vec3A::new(0.0, 1.0, -1.5), ..Default::default() });
-        w.insert_box_collider(wall_z, BoxCollider { half_extents: [5.0, 1.5, 0.5], ..Default::default() });
+        w.insert_transform(
+            wall_z,
+            Transform {
+                pos: Vec3A::new(0.0, 1.0, -1.5),
+                ..Default::default()
+            },
+        );
+        w.insert_box_collider(
+            wall_z,
+            BoxCollider {
+                half_extents: [5.0, 1.5, 0.5],
+                ..Default::default()
+            },
+        );
 
         let mover = w.spawn();
-        w.insert_transform(mover, Transform { pos: Vec3A::new(-0.5, 1.3, -0.5), ..Default::default() });
-        w.insert_capsule_collider(mover, CapsuleCollider { center: [0.0, -0.55, 0.0], radius: 0.30, half_height: 0.45, ..Default::default() });
+        w.insert_transform(
+            mover,
+            Transform {
+                pos: Vec3A::new(-0.5, 1.3, -0.5),
+                ..Default::default()
+            },
+        );
+        w.insert_capsule_collider(
+            mover,
+            CapsuleCollider {
+                center: [0.0, -0.55, 0.0],
+                radius: 0.30,
+                half_height: 0.45,
+                ..Default::default()
+            },
+        );
 
         let mut scratch = PhysicsScratch::default();
         collect_world_colliders(&w, &mut scratch.entries);
-        let (shape, mask) = entity_mover_shape(&w, mover, Vec3::new(-0.5, 1.3, -0.5), Quat::IDENTITY, Vec3::ONE);
+        let (shape, mask) = entity_mover_shape(
+            &w,
+            mover,
+            Vec3::new(-0.5, 1.3, -0.5),
+            Quat::IDENTITY,
+            Vec3::ONE,
+        );
 
         // Push diagonally into the corner: must stop cleanly at x >= -0.70, z >= -0.70 without penetrating either wall.
         let res = move_and_slide(
@@ -636,6 +872,10 @@ mod tests {
             &scratch.entries,
             &mut scratch.epa,
         );
-        assert!(res.pos.x >= -0.72 && res.pos.z >= -0.72, "penetrated 2-plane corner: {:?}", res.pos);
+        assert!(
+            res.pos.x >= -0.72 && res.pos.z >= -0.72,
+            "penetrated 2-plane corner: {:?}",
+            res.pos
+        );
     }
 }

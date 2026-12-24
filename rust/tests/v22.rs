@@ -13,7 +13,14 @@ fn snap(w: &World) -> RenderSnapshot {
     s
 }
 
-fn look(w: &mut World, pool: &BatchPool, sched: &Scheduler, ctx: &mut TickContext, yaw: f32, pitch: f32) {
+fn look(
+    w: &mut World,
+    pool: &BatchPool,
+    sched: &Scheduler,
+    ctx: &mut TickContext,
+    yaw: f32,
+    pitch: f32,
+) {
     let d = w.inputs().dense_of(w.player).unwrap();
     w.inputs_mut().look_delta[d] = glam::Vec2::new(yaw, pitch);
     w.tick(1.0 / 60.0, pool, sched, ctx);
@@ -31,7 +38,11 @@ fn default_camera_fov_is_90_degrees_vertical_and_inspector_editable() {
     assert!((ud.uniforms.cam_params[1] - (45.0f32).to_radians().tan()).abs() < 1e-5);
     assert!((ud.uniforms.proj_mat[1][1] - 1.0 / (45.0f32).to_radians().tan()).abs() < 1e-4);
     // Inspector reflection exposes fov_deg and eye_h.
-    let schema = w.registry.get(w.builtins.camera).expect("camera store").field_schema();
+    let schema = w
+        .registry
+        .get(w.builtins.camera)
+        .expect("camera store")
+        .field_schema();
     assert!(schema.iter().any(|f| f.name == "fov_deg"));
     assert!(schema.iter().any(|f| f.name == "eye_h"));
 }
@@ -43,19 +54,36 @@ fn camera_rotates_about_feet_axis_without_horizontal_swing() {
     let mut pool = BatchPool::new();
     let sched = Scheduler::engine_default();
     let mut ctx = TickContext::new(pool.num_workers());
-    for _ in 0..30 { w.tick(1.0 / 60.0, &pool, &sched, &mut ctx); }
+    for _ in 0..30 {
+        w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
+    }
     let base = snap(&w).camera.pos;
     let td = w.transforms().dense_of(w.player).unwrap();
     let body: Vec3 = w.transforms().pos[td].into();
     let feet = body - Vec3::Y * DEFAULT_EYE_HEIGHT;
-    assert!((base - body).length() < 1e-5, "default eye height keeps the eye at the body anchor");
+    assert!(
+        (base - body).length() < 1e-5,
+        "default eye height keeps the eye at the body anchor"
+    );
     assert!((base.x - feet.x).abs() < 1e-6 && (base.z - feet.z).abs() < 1e-6);
 
-    for (yaw, pitch) in [(0.7, 0.0), (-1.9, 0.0), (0.3, 1.2), (2.2, -1.3), (-0.4, 0.9)] {
+    for (yaw, pitch) in [
+        (0.7, 0.0),
+        (-1.9, 0.0),
+        (0.3, 1.2),
+        (2.2, -1.3),
+        (-0.4, 0.9),
+    ] {
         look(&mut w, &pool, &sched, &mut ctx, yaw, pitch);
         let c = snap(&w).camera;
-        assert!((c.pos.x - feet.x).abs() < 1e-5, "yaw/pitch must not swing the camera in x");
-        assert!((c.pos.z - feet.z).abs() < 1e-5, "yaw/pitch must not swing the camera in z");
+        assert!(
+            (c.pos.x - feet.x).abs() < 1e-5,
+            "yaw/pitch must not swing the camera in x"
+        );
+        assert!(
+            (c.pos.z - feet.z).abs() < 1e-5,
+            "yaw/pitch must not swing the camera in z"
+        );
         assert!((c.pos.y - (feet.y + DEFAULT_EYE_HEIGHT)).abs() < 1e-5);
         let fwd = c.rot * Vec3::NEG_Z;
         let horiz = Vec3::new(fwd.x, 0.0, fwd.z).normalize();
@@ -102,11 +130,26 @@ fn eye_height_is_ecs_editable_and_moves_eye_vertically_only() {
 #[test]
 fn vxgi_is_strictly_single_bounce_with_direct_emissive_injection_and_shadowed_sun() {
     let v = include_str!("../shaders/gi_voxel.wgsl");
-    assert!(!v.contains("prev_irrad"), "no temporal multi-bounce radiance feedback");
-    assert!(!v.contains("gather_prev_irradiance"), "no multi-bounce hemisphere feedback");
-    assert!(v.contains("fn voxel_transmittance("), "voxel-space visibility for sun and emissive");
-    assert!(v.contains("fn mesh_world_center("), "emissive mesh centers reconstructed for single bounce");
-    assert!(v.contains("(bounce_albedo / PI) * e_sum * emit_gain"), "single bounce converts irradiance with one 1/PI");
+    assert!(
+        !v.contains("prev_irrad"),
+        "no temporal multi-bounce radiance feedback"
+    );
+    assert!(
+        !v.contains("gather_prev_irradiance"),
+        "no multi-bounce hemisphere feedback"
+    );
+    assert!(
+        v.contains("fn voxel_transmittance("),
+        "voxel-space visibility for sun and emissive"
+    );
+    assert!(
+        v.contains("fn mesh_world_center("),
+        "emissive mesh centers reconstructed for single bounce"
+    );
+    assert!(
+        v.contains("(bounce_albedo / PI) * e_sum * emit_gain"),
+        "single bounce converts irradiance with one 1/PI"
+    );
     let g = GlobalIllumination::default();
     assert_eq!(g.voxel_bounce_strength, 2.0);
     assert_eq!(g.voxel_diffuse_intensity, 2.5);
@@ -116,8 +159,14 @@ fn vxgi_is_strictly_single_bounce_with_direct_emissive_injection_and_shadowed_su
 #[test]
 fn vxgi_resolve_uses_consistent_radiance_units_and_no_double_ao() {
     let r = include_str!("../shaders/gi_resolve.wgsl");
-    assert!(r.contains("let sky_fallback = studio_env(cd, 1.0) * ibl_scale;"), "sky fallback in radiance units");
-    assert!(r.contains("let far_diff = diff_vox + diff_sky * mb_ao;"), "AO not applied twice to voxel bounce");
+    assert!(
+        r.contains("let sky_fallback = studio_env(cd, 1.0) * ibl_scale;"),
+        "sky fallback in radiance units"
+    );
+    assert!(
+        r.contains("let far_diff = diff_vox + diff_sky * mb_ao;"),
+        "AO not applied twice to voxel bounce"
+    );
     assert!(r.contains("var occ = 0.0;"));
     assert!(r.contains("let a_occ = max(a_corr, a_raw * 0.92);"));
     assert!(r.contains("return vec4<f32>(acc, occ);"));

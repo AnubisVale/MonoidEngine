@@ -43,9 +43,18 @@ fn frustum_biased_voxel_volume_covers_cornell_box_from_15m_viewpoint() {
 #[test]
 fn skybox_defaults_are_physically_balanced_to_avoid_white_halo_and_clipping() {
     let sky = Skybox::default();
-    assert!(sky.key_intensity <= 4.0, "key softbox must not blow out ACES highlights");
-    assert!(sky.strip_intensity <= 2.5, "strip softbox behind Cornell Box must not form a white halo");
-    assert!(sky.ibl_intensity <= 0.85, "diffuse IBL scale keeps interiors readable under ACES");
+    assert!(
+        sky.key_intensity <= 4.0,
+        "key softbox must not blow out ACES highlights"
+    );
+    assert!(
+        sky.strip_intensity <= 2.5,
+        "strip softbox behind Cornell Box must not form a white halo"
+    );
+    assert!(
+        sky.ibl_intensity <= 0.85,
+        "diffuse IBL scale keeps interiors readable under ACES"
+    );
 }
 
 #[test]
@@ -59,7 +68,9 @@ fn v24_mobile_vulkan_performance_and_physical_shader_invariants() {
     assert!(r.contains("const GTAO_SLICES: i32 = 3;"));
     assert!(r.contains("const GTAO_STEPS: i32 = 4;"));
     assert!(r.contains("let ssr_steps = 20;"));
-    assert!(r.contains("let hiz_mip = i32(clamp(floor(log2(max(step_px * 0.25, 1.0))), 0.0, 3.0));"));
+    assert!(
+        r.contains("let hiz_mip = i32(clamp(floor(log2(max(step_px * 0.25, 1.0))), 0.0, 3.0));")
+    );
 
     // Anti-stipple & smooth volume fade
     assert!(r.contains("fn voxel_edge_fade("));
@@ -75,7 +86,10 @@ fn v24_mobile_vulkan_performance_and_physical_shader_invariants() {
     // Voxel inject mobile optimizations (12-step transmittance, emissive-only UI quad area lights)
     assert!(v.contains("for (var s = 0; s < 12; s = s + 1)"));
     assert!(v.contains("if (q.bounds.w <= 0.0) { continue; }"));
-    assert!(!v.contains("prev_irrad"), "VXGI must remain strictly single-bounce");
+    assert!(
+        !v.contains("prev_irrad"),
+        "VXGI must remain strictly single-bounce"
+    );
 }
 
 #[test]
@@ -84,8 +98,14 @@ fn v24_all_wgsl_shaders_validate_cleanly_with_naga() {
         ("pbr.wgsl", include_str!("../shaders/pbr.wgsl")),
         ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
         ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl")),
-        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl")),
-        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
+        (
+            "gi_resolve.wgsl",
+            include_str!("../shaders/gi_resolve.wgsl"),
+        ),
+        (
+            "gi_composite.wgsl",
+            include_str!("../shaders/gi_composite.wgsl"),
+        ),
     ];
     for (name, src) in shaders {
         let module = naga::front::wgsl::parse_str(src)

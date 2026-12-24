@@ -29,23 +29,38 @@ impl MeshData {
             bounds_min = Vec3::ZERO;
             bounds_max = Vec3::ZERO;
         }
-        Self { verts, idx, bounds_min, bounds_max }
+        Self {
+            verts,
+            idx,
+            bounds_min,
+            bounds_max,
+        }
     }
 
     #[inline]
-    pub fn vertices(&self) -> &[MorphVertex] { &self.verts }
+    pub fn vertices(&self) -> &[MorphVertex] {
+        &self.verts
+    }
 
     #[inline]
-    pub fn indices(&self) -> &[u32] { &self.idx }
+    pub fn indices(&self) -> &[u32] {
+        &self.idx
+    }
 
     #[inline]
-    pub fn vertex_count(&self) -> usize { self.verts.len() }
+    pub fn vertex_count(&self) -> usize {
+        self.verts.len()
+    }
 
     #[inline]
-    pub fn index_count(&self) -> usize { self.idx.len() }
+    pub fn index_count(&self) -> usize {
+        self.idx.len()
+    }
 
     #[inline]
-    pub fn triangle_count(&self) -> usize { self.idx.len() / 3 }
+    pub fn triangle_count(&self) -> usize {
+        self.idx.len() / 3
+    }
 }
 
 /// Compatibility alias for code referring to `mesh::Mesh`.
@@ -59,18 +74,33 @@ pub enum ProceduralMesh {
     /// Horizontal XZ quad centered at the origin with outward `+Y` normal.
     Quad { width: f32, depth: f32 },
     /// Vertical Y-axis cylinder with smooth radial side normals and flat top/bottom caps.
-    Cylinder { radius: f32, height: f32, segments: u32 },
+    Cylinder {
+        radius: f32,
+        height: f32,
+        segments: u32,
+    },
     /// UV sphere centered at the origin with outward unit normals.
-    Sphere { radius: f32, rings: u32, segments: u32 },
+    Sphere {
+        radius: f32,
+        rings: u32,
+        segments: u32,
+    },
     /// Vertical Y-axis capsule (hemispheres + cylinder body, total height `2 * (half_height + radius)`).
-    Capsule { radius: f32, half_height: f32, rings: u32, segments: u32 },
+    Capsule {
+        radius: f32,
+        half_height: f32,
+        rings: u32,
+        segments: u32,
+    },
     /// 26-face chamfered cube <-> 8-face diamond morph mesh.
     ChamferCube { morph: f32 },
 }
 
 impl ProceduralMesh {
     /// Unit 1x1x1 m sharp cube (`half_extents = [0.5, 0.5, 0.5]`).
-    pub const UNIT_BOX: Self = Self::Box { half_extents: Vec3::splat(0.5) };
+    pub const UNIT_BOX: Self = Self::Box {
+        half_extents: Vec3::splat(0.5),
+    };
 
     /// Short human-readable kind name.
     pub fn kind_name(&self) -> &'static str {
@@ -90,11 +120,22 @@ pub fn generate_mesh(desc: ProceduralMesh) -> MeshData {
     match desc {
         ProceduralMesh::Box { half_extents } => generate_box(half_extents),
         ProceduralMesh::Quad { width, depth } => generate_quad(width, depth),
-        ProceduralMesh::Cylinder { radius, height, segments } => generate_cylinder(radius, height, segments),
-        ProceduralMesh::Sphere { radius, rings, segments } => generate_sphere(radius, rings, segments),
-        ProceduralMesh::Capsule { radius, half_height, rings, segments } => {
-            generate_capsule(radius, half_height, rings, segments)
-        }
+        ProceduralMesh::Cylinder {
+            radius,
+            height,
+            segments,
+        } => generate_cylinder(radius, height, segments),
+        ProceduralMesh::Sphere {
+            radius,
+            rings,
+            segments,
+        } => generate_sphere(radius, rings, segments),
+        ProceduralMesh::Capsule {
+            radius,
+            half_height,
+            rings,
+            segments,
+        } => generate_capsule(radius, half_height, rings, segments),
         ProceduralMesh::ChamferCube { morph } => generate_chamfer_cube(morph),
     }
 }
@@ -218,8 +259,20 @@ pub fn generate_cylinder(radius: f32, height: f32, segments: u32) -> MeshData {
         let (st, ct) = theta.sin_cos();
         let n = Vec3::new(ct, 0.0, st);
         let t = Vec3::new(-st, 0.0, ct);
-        verts.push(MorphVertex::static_vert(Vec3::new(r * ct, -hh, r * st), n, t, 1.0, [u, 1.0]));
-        verts.push(MorphVertex::static_vert(Vec3::new(r * ct, hh, r * st), n, t, 1.0, [u, 0.0]));
+        verts.push(MorphVertex::static_vert(
+            Vec3::new(r * ct, -hh, r * st),
+            n,
+            t,
+            1.0,
+            [u, 1.0],
+        ));
+        verts.push(MorphVertex::static_vert(
+            Vec3::new(r * ct, hh, r * st),
+            n,
+            t,
+            1.0,
+            [u, 0.0],
+        ));
     }
     for i in 0..segs {
         let a = side_base + i * 2;
@@ -232,7 +285,13 @@ pub fn generate_cylinder(radius: f32, height: f32, segments: u32) -> MeshData {
 
     // Top cap (+Y)
     let top_center = verts.len() as u32;
-    verts.push(MorphVertex::static_vert(Vec3::new(0.0, hh, 0.0), Vec3::Y, Vec3::X, 1.0, [0.5, 0.5]));
+    verts.push(MorphVertex::static_vert(
+        Vec3::new(0.0, hh, 0.0),
+        Vec3::Y,
+        Vec3::X,
+        1.0,
+        [0.5, 0.5],
+    ));
     let top_ring = verts.len() as u32;
     for i in 0..=segs {
         let theta = (i as f32 / segs as f32) * TAU;
@@ -252,7 +311,13 @@ pub fn generate_cylinder(radius: f32, height: f32, segments: u32) -> MeshData {
 
     // Bottom cap (-Y)
     let bot_center = verts.len() as u32;
-    verts.push(MorphVertex::static_vert(Vec3::new(0.0, -hh, 0.0), Vec3::NEG_Y, Vec3::X, 1.0, [0.5, 0.5]));
+    verts.push(MorphVertex::static_vert(
+        Vec3::new(0.0, -hh, 0.0),
+        Vec3::NEG_Y,
+        Vec3::X,
+        1.0,
+        [0.5, 0.5],
+    ));
     let bot_ring = verts.len() as u32;
     for i in 0..=segs {
         let theta = (i as f32 / segs as f32) * TAU;
@@ -325,7 +390,8 @@ pub fn generate_capsule(radius: f32, half_height: f32, rings: u32, segments: u32
     // Profile latitude rings from +Y pole down to -Y pole:
     // Top hemisphere: hemi_rings + 1 rings (phi in [0, PI/2], y_offset = +hh)
     // Bottom hemisphere: hemi_rings + 1 rings (phi in [PI/2, PI], y_offset = -hh)
-    let mut profile: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(((hemi_rings + 1) * 2) as usize);
+    let mut profile: Vec<(f32, f32, f32, f32)> =
+        Vec::with_capacity(((hemi_rings + 1) * 2) as usize);
     let total_rows = hemi_rings * 2 + 1;
     for j in 0..=hemi_rings {
         let phi = (j as f32 / hemi_rings as f32) * FRAC_PI_2;

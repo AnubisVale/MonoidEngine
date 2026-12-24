@@ -28,19 +28,39 @@ pub struct FieldMeta {
 
 impl FieldMeta {
     pub const fn float(name: &'static str, min: f32, max: f32) -> Self {
-        Self { name, kind: FieldKind::Float { min, max }, editable: true }
+        Self {
+            name,
+            kind: FieldKind::Float { min, max },
+            editable: true,
+        }
     }
     pub const fn int(name: &'static str, min: i32, max: i32) -> Self {
-        Self { name, kind: FieldKind::Int { min, max }, editable: true }
+        Self {
+            name,
+            kind: FieldKind::Int { min, max },
+            editable: true,
+        }
     }
     pub const fn boolean(name: &'static str) -> Self {
-        Self { name, kind: FieldKind::Bool, editable: true }
+        Self {
+            name,
+            kind: FieldKind::Bool,
+            editable: true,
+        }
     }
     pub const fn enum_field(name: &'static str, variants: &'static [&'static str]) -> Self {
-        Self { name, kind: FieldKind::Enum(variants), editable: true }
+        Self {
+            name,
+            kind: FieldKind::Enum(variants),
+            editable: true,
+        }
     }
     pub const fn read_only(name: &'static str, kind: FieldKind) -> Self {
-        Self { name, kind, editable: false }
+        Self {
+            name,
+            kind,
+            editable: false,
+        }
     }
 }
 

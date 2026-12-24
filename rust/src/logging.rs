@@ -74,7 +74,10 @@ pub struct LogRingBuffer {
 impl LogRingBuffer {
     pub fn new(capacity: usize) -> Self {
         let cap = capacity.max(1);
-        Self { entries: VecDeque::with_capacity(cap), capacity: cap }
+        Self {
+            entries: VecDeque::with_capacity(cap),
+            capacity: cap,
+        }
     }
 
     pub fn push(&mut self, entry: LogEntry) {
@@ -113,7 +116,11 @@ pub struct FileLogSink {
 }
 
 impl FileLogSink {
-    pub fn open(dir: &Path, max_file_bytes: u64, max_rotated_files: usize) -> Result<Self, LoggingError> {
+    pub fn open(
+        dir: &Path,
+        max_file_bytes: u64,
+        max_rotated_files: usize,
+    ) -> Result<Self, LoggingError> {
         fs::create_dir_all(dir).map_err(|source| LoggingError::CreateDir {
             path: dir.to_path_buf(),
             source,
@@ -123,7 +130,10 @@ impl FileLogSink {
             .create(true)
             .append(true)
             .open(&active_path)
-            .map_err(|source| LoggingError::OpenLogFile { path: active_path.clone(), source })?;
+            .map_err(|source| LoggingError::OpenLogFile {
+                path: active_path.clone(),
+                source,
+            })?;
         let bytes_written = file.metadata().map(|m| m.len()).unwrap_or(0);
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -149,13 +159,17 @@ impl FileLogSink {
     }
 
     pub fn flush(&mut self) -> Result<(), LoggingError> {
-        self.file.flush().map_err(|source| LoggingError::WriteLog { source })
+        self.file
+            .flush()
+            .map_err(|source| LoggingError::WriteLog { source })
     }
 
     fn rotate(&mut self) -> Result<(), LoggingError> {
         let _ = self.file.flush();
         if self.max_rotated_files > 0 {
-            let oldest = self.dir.join(format!("monoid.{}.log", self.max_rotated_files));
+            let oldest = self
+                .dir
+                .join(format!("monoid.{}.log", self.max_rotated_files));
             if oldest.exists() {
                 let _ = fs::remove_file(&oldest);
             }
@@ -178,7 +192,10 @@ impl FileLogSink {
             .write(true)
             .truncate(true)
             .open(&active_path)
-            .map_err(|source| LoggingError::OpenLogFile { path: active_path, source })?;
+            .map_err(|source| LoggingError::OpenLogFile {
+                path: active_path,
+                source,
+            })?;
         self.bytes_written = 0;
         Ok(())
     }
@@ -293,7 +310,9 @@ pub fn init_logging(config: LogConfig) -> Result<(), LoggingError> {
         MonoidLogger::new(&config)
     });
 
-    logger.stderr_enabled.store(config.stderr_enabled, Ordering::Relaxed);
+    logger
+        .stderr_enabled
+        .store(config.stderr_enabled, Ordering::Relaxed);
     if let Some(dir) = &config.log_dir {
         logger.configure_file_sink(dir, config.max_file_bytes, config.max_rotated_files)?;
     }
@@ -364,22 +383,30 @@ pub fn write_crash_dump_to(
         .write(true)
         .truncate(true)
         .open(&path)
-        .map_err(|source| LoggingError::OpenLogFile { path: path.clone(), source })?;
+        .map_err(|source| LoggingError::OpenLogFile {
+            path: path.clone(),
+            source,
+        })?;
     let thread = std::thread::current()
         .name()
         .unwrap_or("unnamed")
         .to_string();
-    writeln!(file, "=== MonoidEngine Crash Report ===").map_err(|source| LoggingError::WriteLog { source })?;
+    writeln!(file, "=== MonoidEngine Crash Report ===")
+        .map_err(|source| LoggingError::WriteLog { source })?;
     writeln!(file, "timestamp_ms: {ts}").map_err(|source| LoggingError::WriteLog { source })?;
-    writeln!(file, "context:      {context}").map_err(|source| LoggingError::WriteLog { source })?;
+    writeln!(file, "context:      {context}")
+        .map_err(|source| LoggingError::WriteLog { source })?;
     writeln!(file, "thread:       {thread}").map_err(|source| LoggingError::WriteLog { source })?;
     if let Some(loc) = location {
-        writeln!(file, "location:     {loc}").map_err(|source| LoggingError::WriteLog { source })?;
+        writeln!(file, "location:     {loc}")
+            .map_err(|source| LoggingError::WriteLog { source })?;
     }
-    writeln!(file, "message:      {message}").map_err(|source| LoggingError::WriteLog { source })?;
+    writeln!(file, "message:      {message}")
+        .map_err(|source| LoggingError::WriteLog { source })?;
     writeln!(file, "\n--- Recent Logs ---").map_err(|source| LoggingError::WriteLog { source })?;
     writeln!(file, "{recent_tail}").map_err(|source| LoggingError::WriteLog { source })?;
-    file.flush().map_err(|source| LoggingError::WriteLog { source })?;
+    file.flush()
+        .map_err(|source| LoggingError::WriteLog { source })?;
     Ok(path)
 }
 

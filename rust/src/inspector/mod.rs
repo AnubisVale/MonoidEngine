@@ -6,12 +6,12 @@ pub mod name_store;
 pub mod reflect;
 pub mod ui_builder;
 
+pub use crate::ecs::{ComponentId, FieldKind, FieldMeta, FieldValue};
+pub use crate::scene::{GI_FIELDS, LIGHT_FIELDS, MAT_FIELDS, SKY_FIELDS};
 pub use bridge::{
     field_edit_queue, FieldEdit, FieldEditConsumer, FieldEditProducer, KeyboardEditRequest,
     KeyboardRequestMailbox,
 };
-pub use crate::ecs::{ComponentId, FieldKind, FieldMeta, FieldValue};
-pub use crate::scene::{GI_FIELDS, LIGHT_FIELDS, MAT_FIELDS, SKY_FIELDS};
 pub use name_store::NameStore;
 pub use reflect::{
     apply_field_edit, field_meta, inspect_entity, read_field_value, try_apply_field_edit,

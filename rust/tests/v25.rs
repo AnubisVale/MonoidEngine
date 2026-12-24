@@ -40,7 +40,10 @@ fn toroidal_texel_to_world_cell_is_exact_bijection_across_positive_and_negative_
                 assert!(!seen[idx], "duplicate world cell {c}");
                 seen[idx] = true;
             }
-            assert!(seen.iter().all(|&s| s), "every cell in [origin, origin+64) must be covered");
+            assert!(
+                seen.iter().all(|&s| s),
+                "every cell in [origin, origin+64) must be covered"
+            );
         }
     }
 }
@@ -148,7 +151,10 @@ fn v25_toroidal_shader_invariants_and_naga_validation() {
         ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
         ("gi_voxel.wgsl", v),
         ("gi_resolve.wgsl", r),
-        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
+        (
+            "gi_composite.wgsl",
+            include_str!("../shaders/gi_composite.wgsl"),
+        ),
     ] {
         let module = naga::front::wgsl::parse_str(src)
             .unwrap_or_else(|e| panic!("{name} WGSL parse error: {}", e.emit_to_string(src)));

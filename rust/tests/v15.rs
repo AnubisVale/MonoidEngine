@@ -40,9 +40,12 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
         let half = glam::Vec3::from(t.scale) * pbrviz::mesh::CUBE_HALF;
         let p_min = glam::Vec3::from(t.pos) - half;
         let p_max = glam::Vec3::from(t.pos) + half;
-        let overlap = p_min.x <= c_max.x && p_max.x >= c_min.x
-            && p_min.y <= c_max.y && p_max.y >= c_min.y
-            && p_min.z <= c_max.z && p_max.z >= c_min.z;
+        let overlap = p_min.x <= c_max.x
+            && p_max.x >= c_min.x
+            && p_min.y <= c_max.y
+            && p_max.y >= c_min.y
+            && p_min.z <= c_max.z
+            && p_max.z >= c_min.z;
         assert!(
             !overlap,
             "Prop {:?} ({p_min:?}..{p_max:?}) overlaps Inspector ({c_min:?}..{c_max:?})",
@@ -56,7 +59,11 @@ fn v15_no_material_editor_and_zero_aabb_overlap_between_props_and_inspector() {
         assert!((pi.y - pbrviz::engine::PROP_CENTER_Y).abs() < 1e-4);
         for (j, &obj_j) in s.test_objects.iter().enumerate().skip(i + 1) {
             let pj = glam::Vec3::from(w.transforms().get(obj_j).unwrap().pos);
-            assert!(pi.distance(pj) > 0.9, "Props {i} and {j} too close: {}", pi.distance(pj));
+            assert!(
+                pi.distance(pj) > 0.9,
+                "Props {i} and {j} too close: {}",
+                pi.distance(pj)
+            );
         }
     }
 }
@@ -92,11 +99,21 @@ fn v15_all_five_wgsl_shaders_and_14_entry_points_validate_with_naga() {
         ("pbr.wgsl", include_str!("../shaders/pbr.wgsl")),
         ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
         ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl")),
-        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl")),
-        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
+        (
+            "gi_resolve.wgsl",
+            include_str!("../shaders/gi_resolve.wgsl"),
+        ),
+        (
+            "gi_composite.wgsl",
+            include_str!("../shaders/gi_composite.wgsl"),
+        ),
     ] {
-        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-        let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
+        let m = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        let mut v = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        );
         v.validate(&m).unwrap_or_else(|e| panic!("{name}: {:?}", e));
         total_entries += m.entry_points.len();
     }

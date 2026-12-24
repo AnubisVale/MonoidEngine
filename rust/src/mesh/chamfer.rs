@@ -24,7 +24,13 @@ pub struct MorphVertex {
 impl MorphVertex {
     /// Construct a static (non-morphing) vertex with identical target A and target B poses.
     #[inline]
-    pub fn static_vert(pos: Vec3, normal: Vec3, tangent: Vec3, handedness: f32, uv: [f32; 2]) -> Self {
+    pub fn static_vert(
+        pos: Vec3,
+        normal: Vec3,
+        tangent: Vec3,
+        handedness: f32,
+        uv: [f32; 2],
+    ) -> Self {
         let p = pos.to_array();
         let n = normal.to_array();
         let t = [tangent.x, tangent.y, tangent.z, handedness];
@@ -48,7 +54,8 @@ pub const DIAMOND_RADIUS: f32 = 1.08;
 pub fn sd_chamfered_cube(p: Vec3, h: f32, c: f32) -> f32 {
     let q = p.abs();
     let d_face = q.max_element() - h;
-    let d_edge = ((q.x + q.y).max(q.y + q.z).max(q.z + q.x) - (2.0 * h - c)) * std::f32::consts::FRAC_1_SQRT_2;
+    let d_edge = ((q.x + q.y).max(q.y + q.z).max(q.z + q.x) - (2.0 * h - c))
+        * std::f32::consts::FRAC_1_SQRT_2;
     let d_corner = (q.x + q.y + q.z - (3.0 * h - 2.0 * c)) / 3.0f32.sqrt();
     d_face.max(d_edge).max(d_corner)
 }
@@ -82,13 +89,34 @@ pub fn generate_chamfer_cube(morph: f32) -> MeshData {
     let a = CUBE_HALF - CUBE_CHAMFER;
     let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
     let polys: Vec<(Vec<Vec3>, Vec3)> = vec![
-        (vec![v(h, 0.0, 0.0), v(h, a, 0.0), v(h, a, a), v(h, 0.0, a)], Vec3::X),
-        (vec![v(0.0, h, 0.0), v(0.0, h, a), v(a, h, a), v(a, h, 0.0)], Vec3::Y),
-        (vec![v(0.0, 0.0, h), v(a, 0.0, h), v(a, a, h), v(0.0, a, h)], Vec3::Z),
-        (vec![v(h, a, 0.0), v(a, h, 0.0), v(a, h, a), v(h, a, a)], Vec3::new(1.0, 1.0, 0.0).normalize()),
-        (vec![v(0.0, h, a), v(0.0, a, h), v(a, a, h), v(a, h, a)], Vec3::new(0.0, 1.0, 1.0).normalize()),
-        (vec![v(a, 0.0, h), v(h, 0.0, a), v(h, a, a), v(a, a, h)], Vec3::new(1.0, 0.0, 1.0).normalize()),
-        (vec![v(h, a, a), v(a, h, a), v(a, a, h)], Vec3::ONE.normalize()),
+        (
+            vec![v(h, 0.0, 0.0), v(h, a, 0.0), v(h, a, a), v(h, 0.0, a)],
+            Vec3::X,
+        ),
+        (
+            vec![v(0.0, h, 0.0), v(0.0, h, a), v(a, h, a), v(a, h, 0.0)],
+            Vec3::Y,
+        ),
+        (
+            vec![v(0.0, 0.0, h), v(a, 0.0, h), v(a, a, h), v(0.0, a, h)],
+            Vec3::Z,
+        ),
+        (
+            vec![v(h, a, 0.0), v(a, h, 0.0), v(a, h, a), v(h, a, a)],
+            Vec3::new(1.0, 1.0, 0.0).normalize(),
+        ),
+        (
+            vec![v(0.0, h, a), v(0.0, a, h), v(a, a, h), v(a, h, a)],
+            Vec3::new(0.0, 1.0, 1.0).normalize(),
+        ),
+        (
+            vec![v(a, 0.0, h), v(h, 0.0, a), v(h, a, a), v(a, a, h)],
+            Vec3::new(1.0, 0.0, 1.0).normalize(),
+        ),
+        (
+            vec![v(h, a, a), v(a, h, a), v(a, a, h)],
+            Vec3::ONE.normalize(),
+        ),
     ];
     let mut verts = Vec::with_capacity(216);
     let mut idx = Vec::with_capacity(312);

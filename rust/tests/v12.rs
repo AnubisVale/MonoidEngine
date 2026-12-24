@@ -7,7 +7,9 @@ fn snap(w: &World) -> RenderSnapshot {
     fill_snapshot(&mut s, w, 120.0, 1, 0);
     s
 }
-fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
 
 #[test]
 fn six_diverse_pbr_and_emissive_test_objects_spawn_on_floor_and_in_inspector() {
@@ -27,7 +29,11 @@ fn six_diverse_pbr_and_emissive_test_objects_spawn_on_floor_and_in_inspector() {
         assert_eq!(w.names().get(e), Some(name));
         let t = w.transforms().get(e).expect("Transform present");
         // Resting flush on the 100x100m Floor (top y = -1.54, scale = 0.64 * CUBE_HALF = 0.4608)
-        assert!(close(t.pos.y, pbrviz::engine::PROP_CENTER_Y), "{name} y={}", t.pos.y);
+        assert!(
+            close(t.pos.y, pbrviz::engine::PROP_CENTER_Y),
+            "{name} y={}",
+            t.pos.y
+        );
         assert!(close(t.scale.x, 0.64));
         assert!(w.renderables().dense_of(e).is_some());
         let m = w.materials().get(e).expect("PbrMaterial present");
@@ -35,7 +41,10 @@ fn six_diverse_pbr_and_emissive_test_objects_spawn_on_floor_and_in_inspector() {
         assert!(close(m.roughness, rough), "{name} roughness");
         assert!(close(m.clearcoat, cc), "{name} clearcoat");
         assert!(close(m.emissive[2], em_b), "{name} emissive.b");
-        assert!(roots.iter().any(|r| r.0 == e), "{name} missing from Inspector hierarchy");
+        assert!(
+            roots.iter().any(|r| r.0 == e),
+            "{name} missing from Inspector hierarchy"
+        );
     }
 
     // All 9 renderable meshes (Main Cube + Child Cube + Floor + 6 test objects) reach the GPU snapshot
@@ -44,10 +53,17 @@ fn six_diverse_pbr_and_emissive_test_objects_spawn_on_floor_and_in_inspector() {
     // Live-edit Emissive Beacon via Inspector reflection
     assert!(apply_field_edit(
         &mut w,
-        FieldId { entity: s.test_objects[5], component: pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, field_idx: 9 },
+        FieldId {
+            entity: s.test_objects[5],
+            component: pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            field_idx: 9
+        },
         FieldValue::Float(5.0),
     ));
-    assert!(close(w.materials().get(s.test_objects[5]).unwrap().emissive[0], 5.0));
+    assert!(close(
+        w.materials().get(s.test_objects[5]).unwrap().emissive[0],
+        5.0
+    ));
 }
 
 #[test]
@@ -56,11 +72,21 @@ fn v12_gi_shaders_all_validate_with_naga() {
         ("pbr.wgsl", include_str!("../shaders/pbr.wgsl")),
         ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
         ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl")),
-        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl")),
-        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
+        (
+            "gi_resolve.wgsl",
+            include_str!("../shaders/gi_resolve.wgsl"),
+        ),
+        (
+            "gi_composite.wgsl",
+            include_str!("../shaders/gi_composite.wgsl"),
+        ),
     ] {
-        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-        let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
+        let m = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        let mut v = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        );
         v.validate(&m).unwrap_or_else(|e| panic!("{name}: {:?}", e));
     }
 }

@@ -103,33 +103,67 @@ impl MeshAssets {
             },
         };
         assets.builtins = BuiltinMeshes {
-            unit_box: assets.insert_procedural("Box", ProceduralMesh::Box { half_extents: Vec3::splat(0.5) }),
-            quad: assets.insert_procedural("Quad", ProceduralMesh::Quad { width: 1.0, depth: 1.0 }),
+            unit_box: assets.insert_procedural(
+                "Box",
+                ProceduralMesh::Box {
+                    half_extents: Vec3::splat(0.5),
+                },
+            ),
+            quad: assets.insert_procedural(
+                "Quad",
+                ProceduralMesh::Quad {
+                    width: 1.0,
+                    depth: 1.0,
+                },
+            ),
             cylinder: assets.insert_procedural(
                 "Cylinder",
-                ProceduralMesh::Cylinder { radius: 0.5, height: 1.0, segments: 24 },
+                ProceduralMesh::Cylinder {
+                    radius: 0.5,
+                    height: 1.0,
+                    segments: 24,
+                },
             ),
             sphere: assets.insert_procedural(
                 "Sphere",
-                ProceduralMesh::Sphere { radius: 0.5, rings: 16, segments: 24 },
+                ProceduralMesh::Sphere {
+                    radius: 0.5,
+                    rings: 16,
+                    segments: 24,
+                },
             ),
             capsule: assets.insert_procedural(
                 "Capsule",
-                ProceduralMesh::Capsule { radius: 0.35, half_height: 0.45, rings: 8, segments: 24 },
+                ProceduralMesh::Capsule {
+                    radius: 0.35,
+                    half_height: 0.45,
+                    rings: 8,
+                    segments: 24,
+                },
             ),
-            chamfer_cube: assets.insert_procedural("ChamferCube", ProceduralMesh::ChamferCube { morph: 0.0 }),
+            chamfer_cube: assets
+                .insert_procedural("ChamferCube", ProceduralMesh::ChamferCube { morph: 0.0 }),
         };
         assets
     }
 
     /// Generate a procedural mesh and insert it under `name`.
-    pub fn insert_procedural(&mut self, name: impl Into<String>, desc: ProceduralMesh) -> MeshHandle {
+    pub fn insert_procedural(
+        &mut self,
+        name: impl Into<String>,
+        desc: ProceduralMesh,
+    ) -> MeshHandle {
         let data = generate_mesh(desc);
         self.insert(name, desc, data)
     }
 
     /// Insert pre-built `MeshData` under `name` and return its generational `MeshHandle`.
-    pub fn insert(&mut self, name: impl Into<String>, desc: ProceduralMesh, data: MeshData) -> MeshHandle {
+    pub fn insert(
+        &mut self,
+        name: impl Into<String>,
+        desc: ProceduralMesh,
+        data: MeshData,
+    ) -> MeshHandle {
         let name = name.into();
         self.revision = self.revision.wrapping_add(1);
         let asset = MeshAsset {
@@ -144,7 +178,10 @@ impl MeshAssets {
             MeshHandle::new(idx, slot.generation)
         } else {
             let idx = self.slots.len() as u32;
-            self.slots.push(Slot { generation: 1, asset: Some(asset) });
+            self.slots.push(Slot {
+                generation: 1,
+                asset: Some(asset),
+            });
             MeshHandle::new(idx, 1)
         };
         self.by_name.insert(name, handle);
@@ -240,7 +277,9 @@ impl MeshAssets {
     #[inline]
     pub fn handle_for_slot(&self, slot_index: u32) -> Option<MeshHandle> {
         let slot = self.slots.get(slot_index as usize)?;
-        slot.asset.as_ref().map(|_| MeshHandle::new(slot_index, slot.generation))
+        slot.asset
+            .as_ref()
+            .map(|_| MeshHandle::new(slot_index, slot.generation))
     }
 
     /// Monotonically increasing revision counter for cheap dirty checking.
@@ -268,7 +307,9 @@ impl MeshAssets {
     /// Iterate over all live `(MeshHandle, &MeshAsset)` pairs.
     pub fn iter(&self) -> impl Iterator<Item = (MeshHandle, &MeshAsset)> {
         self.slots.iter().enumerate().filter_map(|(i, s)| {
-            s.asset.as_ref().map(|a| (MeshHandle::new(i as u32, s.generation), a))
+            s.asset
+                .as_ref()
+                .map(|a| (MeshHandle::new(i as u32, s.generation), a))
         })
     }
 
@@ -291,7 +332,10 @@ impl MeshAssets {
                 })
             })
             .collect();
-        let snap = Arc::new(MeshTableSnapshot { revision: self.revision, slots });
+        let snap = Arc::new(MeshTableSnapshot {
+            revision: self.revision,
+            slots,
+        });
         self.cached_snapshot = Some((self.revision, Arc::clone(&snap)));
         snap
     }
@@ -317,6 +361,9 @@ impl MeshAssets {
                 })
             })
             .collect();
-        Arc::new(MeshTableSnapshot { revision: self.revision, slots })
+        Arc::new(MeshTableSnapshot {
+            revision: self.revision,
+            slots,
+        })
     }
 }

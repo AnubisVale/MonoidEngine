@@ -40,7 +40,9 @@ impl Default for KeyboardRequestMailbox {
 }
 
 impl KeyboardRequestMailbox {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
     pub fn publish(&self, r: KeyboardEditRequest) {
         let s = r.seq;
         *self.req.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
@@ -49,7 +51,9 @@ impl KeyboardRequestMailbox {
     /// Fast path: 1 atomic load when nothing new is pending.
     pub fn take_pending(&self) -> Option<KeyboardEditRequest> {
         let s = self.seq.load(Ordering::Acquire);
-        if s == self.taken_seq.load(Ordering::Relaxed) { return None; }
+        if s == self.taken_seq.load(Ordering::Relaxed) {
+            return None;
+        }
         self.taken_seq.store(s, Ordering::Relaxed);
         self.req.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
@@ -90,8 +94,12 @@ impl FieldEditProducer {
         let r = &*self.0;
         let tail = r.tail.load(Ordering::Relaxed);
         let head = r.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) >= EDIT_CAP { return false; }
-        unsafe { (*r.slots[tail & (EDIT_CAP - 1)].get()).write(ev); }
+        if tail.wrapping_sub(head) >= EDIT_CAP {
+            return false;
+        }
+        unsafe {
+            (*r.slots[tail & (EDIT_CAP - 1)].get()).write(ev);
+        }
         r.tail.store(tail.wrapping_add(1), Ordering::Release);
         true
     }
@@ -110,4 +118,3 @@ impl FieldEditConsumer {
         r.head.store(head, Ordering::Release);
     }
 }
-

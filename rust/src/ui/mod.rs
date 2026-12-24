@@ -6,9 +6,9 @@ pub mod stores;
 pub mod systems;
 
 pub use material_editor::{
-    apply_preset_to_target, default_key_light, default_key_light_rotation, format_param_value,
-    get_editor_param, kelvin_to_rgb, material_editor_target, reset_editor, set_editor_param,
-    active_camera_entity, MaterialParam, KEY_LIGHT_AZIMUTH_DEG, KEY_LIGHT_ELEVATION_DEG,
+    active_camera_entity, apply_preset_to_target, default_key_light, default_key_light_rotation,
+    format_param_value, get_editor_param, kelvin_to_rgb, material_editor_target, reset_editor,
+    set_editor_param, MaterialParam, KEY_LIGHT_AZIMUTH_DEG, KEY_LIGHT_ELEVATION_DEG,
     KEY_LIGHT_KELVIN,
 };
 pub use pointer::{

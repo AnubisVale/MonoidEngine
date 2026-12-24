@@ -41,15 +41,18 @@ fn end_to_end_simulation_physics_locomotion_inspector_and_snapshot() {
     for _ in 0..30 {
         world.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
     }
-    let loco = world.locomotions().get(world.player).expect("player locomotion");
+    let loco = world
+        .locomotions()
+        .get(world.player)
+        .expect("player locomotion");
     assert!(loco.grounded, "player should be grounded on Floor");
 
     // Jump and walk forward
     let id = world.inputs().dense_of(world.player).unwrap();
-    world.inputs_mut().move_axes[id]  = Vec2::new(0.0, 1.0);
-    world.inputs_mut().jump[id]  = true;
+    world.inputs_mut().move_axes[id] = Vec2::new(0.0, 1.0);
+    world.inputs_mut().jump[id] = true;
     world.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
-    world.inputs_mut().jump[id]  = false;
+    world.inputs_mut().jump[id] = false;
     assert!(world.locomotions().get(world.player).unwrap().velocity[1] > 3.0);
 
     // Switch LocomotionController mode via Inspector typed edit (Walk -> Flight -> Noclip -> ZeroG)
@@ -60,7 +63,10 @@ fn end_to_end_simulation_physics_locomotion_inspector_and_snapshot() {
             field_idx: 0,
         };
         try_apply_field_edit(&mut world, fid, FieldValue::Int(mode)).expect("edit mode");
-        assert_eq!(world.locomotions().get(scene.player).unwrap().mode, mode as u8);
+        assert_eq!(
+            world.locomotions().get(scene.player).unwrap().mode,
+            mode as u8
+        );
         assert!(!LocomotionMode::from_u8(mode as u8).name().is_empty());
     }
 
@@ -107,7 +113,10 @@ fn end_to_end_simulation_physics_locomotion_inspector_and_snapshot() {
     );
     let (ro, rd) = renderer.screen_ray(960.0, 540.0);
     let _ = hit_test_targets((ro, rd), &snap.ui_hit_targets);
-    ui_pointer_system(&[PointerEvent::Down((ro, rd)), PointerEvent::Up], &mut world);
+    ui_pointer_system(
+        &[PointerEvent::Down((ro, rd)), PointerEvent::Up],
+        &mut world,
+    );
 
     let mut ui_inst = Vec::new();
     let mut ui_hits = Vec::new();
@@ -141,7 +150,10 @@ fn end_to_end_engine_handle_mesh_render_graph_and_error_logging() {
     // 3. RenderGraph GI-on vs GI-off compilation
     let g_on = build_engine_frame_graph(1280, 720, true).expect("gi on");
     let g_off = build_engine_frame_graph(1280, 720, false).expect("gi off");
-    assert!(g_on.execution_order.iter().any(|p| p.key == FramePassKey::GiResolve));
+    assert!(g_on
+        .execution_order
+        .iter()
+        .any(|p| p.key == FramePassKey::GiResolve));
     assert!(!g_off.culled_passes.is_empty());
 
     // 4. Typed thiserror validation across ECS + Physics
@@ -152,7 +164,10 @@ fn end_to_end_engine_handle_mesh_render_graph_and_error_logging() {
     assert!(validate_sphere_collider(&SphereCollider::default()).is_ok());
     assert!(validate_capsule_collider(&CapsuleCollider::default()).is_ok());
     assert!(matches!(
-        validate_sphere_collider(&SphereCollider { radius: -2.0, ..Default::default() }),
+        validate_sphere_collider(&SphereCollider {
+            radius: -2.0,
+            ..Default::default()
+        }),
         Err(PhysicsError::InvalidShape { .. })
     ));
 
@@ -175,13 +190,18 @@ fn end_to_end_engine_handle_mesh_render_graph_and_error_logging() {
     assert!(format_recent_logs(16).contains("integration logging verification"));
 
     let panic_err = guard_boundary("integration_boundary", || panic!("test panic")).unwrap_err();
-    assert!(matches!(panic_err, EngineError::Panic { context: "integration_boundary", .. }));
+    assert!(matches!(
+        panic_err,
+        EngineError::Panic {
+            context: "integration_boundary",
+            ..
+        }
+    ));
     let dump = write_crash_dump_to(&dir, "integration_ctx", "fatal", None, "tail").expect("dump");
     assert!(dump.exists());
     let _ = fs::remove_dir_all(&dir);
     let _ = Entity::NULL;
 }
-
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CustomBeacon {
@@ -214,8 +234,8 @@ pbrviz::define_soa_store!(
 fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
     use pbrviz::ecs::{ComponentMask, Transform, World};
     use pbrviz::inspector::{
-        apply_field_edit, field_edit_queue, inspect_entity, inspector_tick_system, read_field_value,
-        spawn_inspector_canvas, FieldEdit, FieldId, FieldValue,
+        apply_field_edit, field_edit_queue, inspect_entity, inspector_tick_system,
+        read_field_value, spawn_inspector_canvas, FieldEdit, FieldId, FieldValue,
     };
     use pbrviz::scheduler::{BatchPool, Scheduler, SystemAccess, SystemId, TickContext};
 
@@ -225,7 +245,14 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
     w.insert_name(e, "PluginBeacon");
     w.insert_transform(e, Transform::default());
     assert!(w.insert_component::<CustomBeaconStore>(e, |s| {
-        s.insert(e, CustomBeacon { range: 25.0, active: true, pings: 0 });
+        s.insert(
+            e,
+            CustomBeacon {
+                range: 25.0,
+                active: true,
+                pings: 0,
+            },
+        );
     }));
 
     // Generic Inspector canvas & reflection discover the plugin component automatically
@@ -233,7 +260,10 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
     w.inspector.dirty = true;
     inspector_tick_system(&mut w);
     let inspected = inspect_entity(&w, e);
-    let comp = inspected.iter().find(|c| c.component == beacon_id).expect("CustomBeacon present");
+    let comp = inspected
+        .iter()
+        .find(|c| c.component == beacon_id)
+        .expect("CustomBeacon present");
     assert_eq!(comp.name, "CustomBeacon");
     assert_eq!(w.store::<CustomBeaconStore>().get(e).unwrap().range, 25.0);
     assert_eq!(comp.fields.len(), 3);
@@ -241,7 +271,11 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
     // Edit generically through FieldEdit queue + apply_field_edit
     let (tx, rx) = field_edit_queue();
     assert!(tx.push(FieldEdit {
-        id: FieldId { entity: e, component: beacon_id, field_idx: 0 },
+        id: FieldId {
+            entity: e,
+            component: beacon_id,
+            field_idx: 0
+        },
         value: FieldValue::Float(120.0),
     }));
     let mut drained = Vec::new();
@@ -250,18 +284,23 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
         assert!(apply_field_edit(&mut w, edit.id, edit.value));
     }
     assert_eq!(
-        read_field_value(&w, FieldId { entity: e, component: beacon_id, field_idx: 0 }),
+        read_field_value(
+            &w,
+            FieldId {
+                entity: e,
+                component: beacon_id,
+                field_idx: 0
+            }
+        ),
         Some(FieldValue::Float(120.0))
     );
 
     // Schedule a plugin system with ComponentMask::from_id(beacon_id)
-    let sched = Scheduler::build(vec![
-        (
-            SystemId::Custom(7),
-            "beacon_ping",
-            SystemAccess::new(ComponentMask::TRANSFORM, ComponentMask::from_id(beacon_id)),
-        ),
-    ])
+    let sched = Scheduler::build(vec![(
+        SystemId::Custom(7),
+        "beacon_ping",
+        SystemAccess::new(ComponentMask::TRANSFORM, ComponentMask::from_id(beacon_id)),
+    )])
     .expect("valid plugin DAG");
     let pool = BatchPool::new();
     let mut ctx = TickContext::new(pool.num_workers());
@@ -274,7 +313,14 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
         }
     });
     assert_eq!(
-        read_field_value(&w, FieldId { entity: e, component: beacon_id, field_idx: 2 }),
+        read_field_value(
+            &w,
+            FieldId {
+                entity: e,
+                component: beacon_id,
+                field_idx: 2
+            }
+        ),
         Some(FieldValue::Int(1))
     );
 
@@ -282,7 +328,6 @@ fn runtime_plugin_component_end_to_end_inspector_scheduler_and_despawn() {
     assert!(w.despawn(e));
     assert!(w.store::<CustomBeaconStore>().is_empty());
 }
-
 
 #[test]
 fn floor_is_100x100m_and_matches_visual_mesh_bounds_exactly() {
@@ -309,23 +354,54 @@ fn floor_is_100x100m_and_matches_visual_mesh_bounds_exactly() {
     }
 
     // Visual mesh must be exactly 100m x 100m ([-50, +50] in X and Z), top at FLOOR_TOP_Y.
-    assert!((vis_min.x - (-FLOOR_HALF_EXTENT_M)).abs() < 1e-4, "vis_min.x={}", vis_min.x);
-    assert!((vis_max.x - FLOOR_HALF_EXTENT_M).abs() < 1e-4, "vis_max.x={}", vis_max.x);
-    assert!((vis_min.z - (-FLOOR_HALF_EXTENT_M)).abs() < 1e-4, "vis_min.z={}", vis_min.z);
-    assert!((vis_max.z - FLOOR_HALF_EXTENT_M).abs() < 1e-4, "vis_max.z={}", vis_max.z);
-    assert!((vis_max.y - FLOOR_TOP_Y).abs() < 1e-4, "vis_max.y={}", vis_max.y);
+    assert!(
+        (vis_min.x - (-FLOOR_HALF_EXTENT_M)).abs() < 1e-4,
+        "vis_min.x={}",
+        vis_min.x
+    );
+    assert!(
+        (vis_max.x - FLOOR_HALF_EXTENT_M).abs() < 1e-4,
+        "vis_max.x={}",
+        vis_max.x
+    );
+    assert!(
+        (vis_min.z - (-FLOOR_HALF_EXTENT_M)).abs() < 1e-4,
+        "vis_min.z={}",
+        vis_min.z
+    );
+    assert!(
+        (vis_max.z - FLOOR_HALF_EXTENT_M).abs() < 1e-4,
+        "vis_max.z={}",
+        vis_max.z
+    );
+    assert!(
+        (vis_max.y - FLOOR_TOP_Y).abs() < 1e-4,
+        "vis_max.y={}",
+        vis_max.y
+    );
     assert!(((vis_max.y - vis_min.y) - FLOOR_THICKNESS_M).abs() < 1e-4);
 
     // Collider world AABB must match visual mesh bounds to < 1e-4 m on all 6 faces.
     let col_aabb = ConvexShape::from_box(&bc, pos, tf.rot, scale).world_aabb();
-    assert!((col_aabb.min - vis_min).abs().max_element() < 1e-4, "min mismatch: col={:?} vis={:?}", col_aabb.min, vis_min);
-    assert!((col_aabb.max - vis_max).abs().max_element() < 1e-4, "max mismatch: col={:?} vis={:?}", col_aabb.max, vis_max);
+    assert!(
+        (col_aabb.min - vis_min).abs().max_element() < 1e-4,
+        "min mismatch: col={:?} vis={:?}",
+        col_aabb.min,
+        vis_min
+    );
+    assert!(
+        (col_aabb.max - vis_max).abs().max_element() < 1e-4,
+        "max mismatch: col={:?} vis={:?}",
+        col_aabb.max,
+        vis_max
+    );
 
     // Verify every static prop cube also has exact mesh-to-collider alignment and rests flush on Floor.
     for &prop in &s.test_objects {
         let ptf = w.transforms().get(prop).unwrap();
         let pbc = w.box_colliders().get(prop).unwrap();
-        let col = ConvexShape::from_box(&pbc, Vec3::from(ptf.pos), ptf.rot, Vec3::from(ptf.scale)).world_aabb();
+        let col = ConvexShape::from_box(&pbc, Vec3::from(ptf.pos), ptf.rot, Vec3::from(ptf.scale))
+            .world_aabb();
         let mut pmin = Vec3::splat(f32::INFINITY);
         let mut pmax = Vec3::splat(f32::NEG_INFINITY);
         for v in &mesh.verts {
@@ -333,7 +409,11 @@ fn floor_is_100x100m_and_matches_visual_mesh_bounds_exactly() {
             pmin = pmin.min(wp);
             pmax = pmax.max(wp);
         }
-        assert!((col.min.y - FLOOR_TOP_Y).abs() < 1e-4, "prop bottom must rest flush on floor: {}", col.min.y);
+        assert!(
+            (col.min.y - FLOOR_TOP_Y).abs() < 1e-4,
+            "prop bottom must rest flush on floor: {}",
+            col.min.y
+        );
         assert!((col.min.y - pmin.y).abs() < 1e-4 && (col.max.y - pmax.y).abs() < 1e-4);
     }
 }
@@ -360,8 +440,16 @@ fn floor_100x100m_supports_player_near_edges_and_drops_outside() {
         }
         let loco = w.locomotions().get(s.player).unwrap();
         let p = w.transforms().get(s.player).unwrap().pos;
-        assert!(loco.grounded, "player should stay grounded at ({x}, {z}), y={}", p.y);
-        assert!((p.y - (FLOOR_TOP_Y + 1.30)).abs() < 0.05, "unexpected y={} at ({x}, {z})", p.y);
+        assert!(
+            loco.grounded,
+            "player should stay grounded at ({x}, {z}), y={}",
+            p.y
+        );
+        assert!(
+            (p.y - (FLOOR_TOP_Y + 1.30)).abs() < 0.05,
+            "unexpected y={} at ({x}, {z})",
+            p.y
+        );
     }
 
     // Stepping past +-50.5m falls off the 100x100m floor
@@ -375,7 +463,11 @@ fn floor_100x100m_supports_player_near_edges_and_drops_outside() {
     let loco = w.locomotions().get(s.player).unwrap();
     let p = w.transforms().get(s.player).unwrap().pos;
     assert!(!loco.grounded, "player past x=50.5 should fall off floor");
-    assert!(p.y < FLOOR_TOP_Y, "player should have fallen below floor top, y={}", p.y);
+    assert!(
+        p.y < FLOOR_TOP_Y,
+        "player should have fallen below floor top, y={}",
+        p.y
+    );
 }
 
 #[test]
@@ -394,7 +486,11 @@ fn standing_on_static_cube_center_edge_and_looking_down_has_zero_sliding() {
 
     // Test 1: center of static prop cube ("Mirror Chrome"), plus camera pitched 60 deg downward!
     // Test 2: near the top edge (0.15 m inside the edge along rotated local +X), plus camera pitched down!
-    for &(label, local_x_offset) in &[("center", 0.0f32), ("near_edge", prop_half - 0.15), ("overhang_edge", prop_half + 0.10)] {
+    for &(label, local_x_offset) in &[
+        ("center", 0.0f32),
+        ("near_edge", prop_half - 0.15),
+        ("overhang_edge", prop_half + 0.10),
+    ] {
         let mut w = World::default();
         let s = spawn_scene(&mut w);
         let prop_tf = w.transforms().get(s.test_objects[0]).unwrap();
@@ -416,9 +512,13 @@ fn standing_on_static_cube_center_edge_and_looking_down_has_zero_sliding() {
 
         let final_pos = Vec3::from(w.transforms().get(s.player).unwrap().pos);
         let loco = w.locomotions().get(s.player).unwrap();
-        let horiz_drift = ((final_pos.x - start_xz.x).powi(2) + (final_pos.z - start_xz.z).powi(2)).sqrt();
+        let horiz_drift =
+            ((final_pos.x - start_xz.x).powi(2) + (final_pos.z - start_xz.z).powi(2)).sqrt();
 
-        assert!(loco.grounded, "{label}: player must remain grounded on static cube");
+        assert!(
+            loco.grounded,
+            "{label}: player must remain grounded on static cube"
+        );
         assert!(
             (final_pos.y - (prop_top_y + 1.30)).abs() < 0.04,
             "{label}: player must stay on top of cube (y={}, expected ~{})",
@@ -431,7 +531,6 @@ fn standing_on_static_cube_center_edge_and_looking_down_has_zero_sliding() {
         );
     }
 }
-
 
 // ---------------- v21: Procedural Mesh Engine, MeshRenderer Reflection & Parkour Course ----------------
 
@@ -461,21 +560,36 @@ fn mesh_renderer_reflection_inspector_edit_and_snapshot_batching() {
     // Edit mesh_index -> sphere slot (3), visible -> false, cast_shadows -> false
     assert!(apply_field_edit(
         &mut w,
-        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 0 },
+        FieldId {
+            entity: e,
+            component: BuiltinIds::DEFAULT.mesh_renderer,
+            field_idx: 0
+        },
         FieldValue::Int(builtins.sphere.index as i32),
     ));
-    assert_eq!(w.mesh_renderers().get(e).unwrap().mesh.index, builtins.sphere.index);
+    assert_eq!(
+        w.mesh_renderers().get(e).unwrap().mesh.index,
+        builtins.sphere.index
+    );
 
     assert!(apply_field_edit(
         &mut w,
-        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 1 },
+        FieldId {
+            entity: e,
+            component: BuiltinIds::DEFAULT.mesh_renderer,
+            field_idx: 1
+        },
         FieldValue::Int(0),
     ));
     assert!(!w.mesh_renderers().get(e).unwrap().visible);
 
     assert!(apply_field_edit(
         &mut w,
-        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 2 },
+        FieldId {
+            entity: e,
+            component: BuiltinIds::DEFAULT.mesh_renderer,
+            field_idx: 2
+        },
         FieldValue::Int(0),
     ));
     assert!(!w.mesh_renderers().get(e).unwrap().cast_shadows);
@@ -488,7 +602,11 @@ fn mesh_renderer_reflection_inspector_edit_and_snapshot_batching() {
     // Re-enable visibility -> appears with sphere MeshHandle & zero-copy cached MeshTableSnapshot
     assert!(apply_field_edit(
         &mut w,
-        FieldId { entity: e, component: BuiltinIds::DEFAULT.mesh_renderer, field_idx: 1 },
+        FieldId {
+            entity: e,
+            component: BuiltinIds::DEFAULT.mesh_renderer,
+            field_idx: 1
+        },
         FieldValue::Int(1),
     ));
     let _ = w.meshes.snapshot();
@@ -503,10 +621,21 @@ fn mesh_renderer_reflection_inspector_edit_and_snapshot_batching() {
     assert_eq!(std::sync::Arc::as_ptr(&snap.mesh_table), table_ptr);
 
     // Replacing a custom mesh bumps revision; removing it makes stale handle safely skipped
-    let custom = w.meshes.insert_procedural("CustomCyl", ProceduralMesh::Cylinder { radius: 0.4, height: 1.5, segments: 16 });
+    let custom = w.meshes.insert_procedural(
+        "CustomCyl",
+        ProceduralMesh::Cylinder {
+            radius: 0.4,
+            height: 1.5,
+            segments: 16,
+        },
+    );
     w.insert_mesh_renderer(e, MeshRenderer::new(custom));
     let rev_before = w.meshes.revision();
-    let new_desc = ProceduralMesh::Cylinder { radius: 0.6, height: 2.0, segments: 20 };
+    let new_desc = ProceduralMesh::Cylinder {
+        radius: 0.6,
+        height: 2.0,
+        segments: 20,
+    };
     assert!(w.meshes.replace(custom, new_desc, generate_mesh(new_desc)));
     assert!(w.meshes.revision() > rev_before);
     fill_snapshot(&mut snap, &w, 120.0, 4, 0);
@@ -515,7 +644,11 @@ fn mesh_renderer_reflection_inspector_edit_and_snapshot_batching() {
 
     assert!(w.meshes.remove(custom));
     fill_snapshot(&mut snap, &w, 120.0, 5, 0);
-    assert_eq!(snap.instances.len(), 0, "stale MeshHandle must be skipped safely");
+    assert_eq!(
+        snap.instances.len(),
+        0,
+        "stale MeshHandle must be skipped safely"
+    );
 }
 
 #[test]
@@ -534,7 +667,10 @@ fn parkour_course_pure_box_colliders_no_overlap_and_mathematically_jumpable() {
     w.tick(0.0, &pool, &sched, &mut ctx);
 
     let builtins = w.meshes.builtins;
-    assert!(s.parkour_blocks.len() >= 15, "expected substantial parkour course");
+    assert!(
+        s.parkour_blocks.len() >= 15,
+        "expected substantial parkour course"
+    );
 
     // Inspector Canvas world AABB
     let cd = w.canvases().dense_of(s.inspector_canvas).unwrap();
@@ -558,17 +694,44 @@ fn parkour_course_pure_box_colliders_no_overlap_and_mathematically_jumpable() {
     let mut all_parkour = s.parkour_blocks.clone();
     all_parkour.push(s.parkour_beacon);
     for &e in &all_parkour {
-        let mr = w.mesh_renderers().get(e).expect("parkour block has MeshRenderer");
-        assert_eq!(mr.mesh, builtins.unit_box, "parkour block {:?} must use pure Box mesh", w.names().get(e));
-        assert!(w.buttons().dense_of(e).is_none(), "parkour block {:?} must not morph", w.names().get(e));
-        let bc = w.box_colliders().get(e).expect("parkour block has BoxCollider");
-        assert_eq!(bc.half_extents, [0.5, 0.5, 0.5], "exact unit Box half_extents");
+        let mr = w
+            .mesh_renderers()
+            .get(e)
+            .expect("parkour block has MeshRenderer");
+        assert_eq!(
+            mr.mesh,
+            builtins.unit_box,
+            "parkour block {:?} must use pure Box mesh",
+            w.names().get(e)
+        );
+        assert!(
+            w.buttons().dense_of(e).is_none(),
+            "parkour block {:?} must not morph",
+            w.names().get(e)
+        );
+        let bc = w
+            .box_colliders()
+            .get(e)
+            .expect("parkour block has BoxCollider");
+        assert_eq!(
+            bc.half_extents,
+            [0.5, 0.5, 0.5],
+            "exact unit Box half_extents"
+        );
         let tf = w.transforms().get(e).unwrap();
-        let aabb = ConvexShape::from_box(&bc, Vec3::from(tf.pos), tf.rot, Vec3::from(tf.scale)).world_aabb();
-        let overlap = aabb.min.x <= c_max.x && aabb.max.x >= c_min.x
-            && aabb.min.y <= c_max.y && aabb.max.y >= c_min.y
-            && aabb.min.z <= c_max.z && aabb.max.z >= c_min.z;
-        assert!(!overlap, "parkour block {:?} overlaps Inspector", w.names().get(e));
+        let aabb = ConvexShape::from_box(&bc, Vec3::from(tf.pos), tf.rot, Vec3::from(tf.scale))
+            .world_aabb();
+        let overlap = aabb.min.x <= c_max.x
+            && aabb.max.x >= c_min.x
+            && aabb.min.y <= c_max.y
+            && aabb.max.y >= c_min.y
+            && aabb.min.z <= c_max.z
+            && aabb.max.z >= c_min.z;
+        assert!(
+            !overlap,
+            "parkour block {:?} overlaps Inspector",
+            w.names().get(e)
+        );
     }
 
     // 2. Verify every consecutive jump in parkour_blocks is mathematically reachable with LocomotionController::default()
@@ -584,7 +747,8 @@ fn parkour_course_pure_box_colliders_no_overlap_and_mathematically_jumpable() {
     assert!(
         first_top - FLOOR_TOP_Y < max_jump_height - 0.15,
         "first step height {} exceeds comfortable jump apex {}",
-        first_top - FLOOR_TOP_Y, max_jump_height
+        first_top - FLOOR_TOP_Y,
+        max_jump_height
     );
 
     for pair in s.parkour_blocks.windows(2) {
@@ -596,7 +760,8 @@ fn parkour_course_pure_box_colliders_no_overlap_and_mathematically_jumpable() {
         assert!(
             dy < max_jump_height - 0.15,
             "jump {:?} -> {:?} dy={dy:.3}m exceeds comfortable jump height {max_jump_height:.3}m",
-            w.names().get(pair[0]), w.names().get(pair[1])
+            w.names().get(pair[0]),
+            w.names().get(pair[1])
         );
         // Horizontal edge-to-edge clearance between AABB footprints in XZ
         let dx = ((b_tf.pos.x - a_tf.pos.x).abs() - (a_tf.scale.x + b_tf.scale.x) * 0.5).max(0.0);
@@ -615,12 +780,16 @@ fn parkour_course_pure_box_colliders_no_overlap_and_mathematically_jumpable() {
     }
 
     // 3. Verify Procedural Mesh Showcase (Cylinder, Sphere, Capsule, Quad)
-    let expected_handles = [builtins.cylinder, builtins.sphere, builtins.capsule, builtins.quad];
+    let expected_handles = [
+        builtins.cylinder,
+        builtins.sphere,
+        builtins.capsule,
+        builtins.quad,
+    ];
     for (&e, &exp_h) in s.showcase_meshes.iter().zip(expected_handles.iter()) {
         assert_eq!(w.mesh_renderers().get(e).unwrap().mesh, exp_h);
     }
 }
-
 
 #[test]
 fn cornell_box_vxgi_enclosure_uses_pure_boxes_matte_materials_inside_vxgi_and_no_overlap() {
@@ -669,13 +838,31 @@ fn cornell_box_vxgi_enclosure_uses_pure_boxes_matte_materials_inside_vxgi_and_no
         // Parented cleanly under Cornell Box root
         assert_eq!(w.parent_of(part), Some(s.cornell_box));
         // Pure sharp Box procedural mesh + exact matching BoxCollider
-        assert_eq!(w.mesh_renderers().get(part).unwrap().mesh, builtins.unit_box);
-        let bc = w.box_colliders().get(part).expect("Cornell part has BoxCollider");
+        assert_eq!(
+            w.mesh_renderers().get(part).unwrap().mesh,
+            builtins.unit_box
+        );
+        let bc = w
+            .box_colliders()
+            .get(part)
+            .expect("Cornell part has BoxCollider");
         assert_eq!(bc.half_extents, [0.5, 0.5, 0.5]);
         // Matte material (roughness >= 0.85, metallic == 0.0) so SSR never dominates VXGI
-        let mat = w.materials().get(part).expect("Cornell part has PbrMaterial");
-        assert!(mat.roughness >= 0.85, "Cornell part {:?} roughness {} < 0.85", w.names().get(part), mat.roughness);
-        assert!(mat.metallic.abs() < 1e-4, "Cornell part {:?} metallic must be 0", w.names().get(part));
+        let mat = w
+            .materials()
+            .get(part)
+            .expect("Cornell part has PbrMaterial");
+        assert!(
+            mat.roughness >= 0.85,
+            "Cornell part {:?} roughness {} < 0.85",
+            w.names().get(part),
+            mat.roughness
+        );
+        assert!(
+            mat.metallic.abs() < 1e-4,
+            "Cornell part {:?} metallic must be 0",
+            w.names().get(part)
+        );
         if mat.emissive[0] > 4.0 && mat.emissive[1] > 4.0 && mat.emissive[2] > 4.0 {
             has_emissive_light = true;
         }
@@ -692,32 +879,60 @@ fn cornell_box_vxgi_enclosure_uses_pure_boxes_matte_materials_inside_vxgi_and_no
         let (scale, rot, pos) = pwm.to_scale_rotation_translation();
         let aabb = ConvexShape::from_box(&bc, pos, rot, scale).world_aabb();
         assert!(
-            aabb.min.x >= -gi_half && aabb.max.x <= gi_half
-                && aabb.min.y >= -gi_half && aabb.max.y <= gi_half
-                && aabb.min.z >= -gi_half && aabb.max.z <= gi_half,
+            aabb.min.x >= -gi_half
+                && aabb.max.x <= gi_half
+                && aabb.min.y >= -gi_half
+                && aabb.max.y <= gi_half
+                && aabb.min.z >= -gi_half
+                && aabb.max.z <= gi_half,
             "Cornell part {:?} ({:?}..{:?}) outside VXGI bounds [-{gi_half}, +{gi_half}]^3",
-            w.names().get(part), aabb.min, aabb.max
+            w.names().get(part),
+            aabb.min,
+            aabb.max
         );
 
         // Zero overlap with Inspector Canvas
-        let insp_overlap = aabb.min.x <= c_max.x && aabb.max.x >= c_min.x
-            && aabb.min.y <= c_max.y && aabb.max.y >= c_min.y
-            && aabb.min.z <= c_max.z && aabb.max.z >= c_min.z;
-        assert!(!insp_overlap, "Cornell part {:?} overlaps Inspector", w.names().get(part));
+        let insp_overlap = aabb.min.x <= c_max.x
+            && aabb.max.x >= c_min.x
+            && aabb.min.y <= c_max.y
+            && aabb.max.y >= c_min.y
+            && aabb.min.z <= c_max.z
+            && aabb.max.z >= c_min.z;
+        assert!(
+            !insp_overlap,
+            "Cornell part {:?} overlaps Inspector",
+            w.names().get(part)
+        );
 
         // Zero overlap with any parkour block
         for &pk in &s.parkour_blocks {
             let ptf = w.transforms().get(pk).unwrap();
             let pbc = w.box_colliders().get(pk).unwrap();
-            let paabb = ConvexShape::from_box(&pbc, Vec3::from(ptf.pos), ptf.rot, Vec3::from(ptf.scale)).world_aabb();
-            let pk_overlap = aabb.min.x <= paabb.max.x && aabb.max.x >= paabb.min.x
-                && aabb.min.y <= paabb.max.y && aabb.max.y >= paabb.min.y
-                && aabb.min.z <= paabb.max.z && aabb.max.z >= paabb.min.z;
-            assert!(!pk_overlap, "Cornell part {:?} overlaps parkour block {:?}", w.names().get(part), w.names().get(pk));
+            let paabb =
+                ConvexShape::from_box(&pbc, Vec3::from(ptf.pos), ptf.rot, Vec3::from(ptf.scale))
+                    .world_aabb();
+            let pk_overlap = aabb.min.x <= paabb.max.x
+                && aabb.max.x >= paabb.min.x
+                && aabb.min.y <= paabb.max.y
+                && aabb.max.y >= paabb.min.y
+                && aabb.min.z <= paabb.max.z
+                && aabb.max.z >= paabb.min.z;
+            assert!(
+                !pk_overlap,
+                "Cornell part {:?} overlaps parkour block {:?}",
+                w.names().get(part),
+                w.names().get(pk)
+            );
         }
     }
 
-    assert!(has_emissive_light, "Cornell Box must have bright emissive ceiling light");
+    assert!(
+        has_emissive_light,
+        "Cornell Box must have bright emissive ceiling light"
+    );
     assert!(has_red_wall, "Cornell Box must have matte red left wall");
-    assert!(has_green_wall, "Cornell Box must have matte green right wall");
+    assert!(
+        has_green_wall,
+        "Cornell Box must have matte green right wall"
+    );
 }

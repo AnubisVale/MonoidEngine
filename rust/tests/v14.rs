@@ -9,9 +9,15 @@ fn snap(w: &World) -> RenderSnapshot {
     fill_snapshot(&mut s, w, 120.0, 1, 0);
     s
 }
-fn close(a: f32, b: f32) -> bool { (a - b).abs() < 1e-4 }
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-4
+}
 fn fid(entity: Entity, component: ComponentId, field_idx: u8) -> FieldId {
-    FieldId { entity, component, field_idx }
+    FieldId {
+        entity,
+        component,
+        field_idx,
+    }
 }
 
 #[test]
@@ -28,22 +34,121 @@ fn v14_bsdf_ecs_fields_inspector_clamps_and_gpu_alignment() {
     // Inspector exposes all 30 PbrMaterial BSDF fields
     assert_eq!(MAT_FIELDS.len(), 30);
     let comps = inspect_entity(&w, s.main_cube);
-    let mat_comp = comps.iter().find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material).expect("PbrMaterial inspected");
+    let mat_comp = comps
+        .iter()
+        .find(|c| c.component == pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material)
+        .expect("PbrMaterial inspected");
     assert_eq!(mat_comp.fields.len(), 30);
 
     // Verify physical clamps on all new BSDF fields
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 12), FieldValue::Float(9.0))); // cc_ior -> 2.5
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 13), FieldValue::Float(5.0))); // spec_wt -> 2.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 14), FieldValue::Float(-1.0))); // spec_r -> 0.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 17), FieldValue::Float(-3.0))); // aniso -> -1.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 18), FieldValue::Float(420.0))); // aniso_rot -> 360.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 19), FieldValue::Float(0.85))); // sheen_r
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 22), FieldValue::Float(0.001))); // sheen_rgh -> 0.04
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 23), FieldValue::Float(2.0))); // irid -> 1.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 24), FieldValue::Float(0.2))); // irid_ior -> 1.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 25), FieldValue::Float(50.0))); // irid_nm -> 100.0
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 26), FieldValue::Float(0.65))); // sss
-    assert!(apply_field_edit(&mut w, fid(s.main_cube, pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material, 27), FieldValue::Float(0.9))); // sss_r
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            12
+        ),
+        FieldValue::Float(9.0)
+    )); // cc_ior -> 2.5
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            13
+        ),
+        FieldValue::Float(5.0)
+    )); // spec_wt -> 2.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            14
+        ),
+        FieldValue::Float(-1.0)
+    )); // spec_r -> 0.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            17
+        ),
+        FieldValue::Float(-3.0)
+    )); // aniso -> -1.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            18
+        ),
+        FieldValue::Float(420.0)
+    )); // aniso_rot -> 360.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            19
+        ),
+        FieldValue::Float(0.85)
+    )); // sheen_r
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            22
+        ),
+        FieldValue::Float(0.001)
+    )); // sheen_rgh -> 0.04
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            23
+        ),
+        FieldValue::Float(2.0)
+    )); // irid -> 1.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            24
+        ),
+        FieldValue::Float(0.2)
+    )); // irid_ior -> 1.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            25
+        ),
+        FieldValue::Float(50.0)
+    )); // irid_nm -> 100.0
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            26
+        ),
+        FieldValue::Float(0.65)
+    )); // sss
+    assert!(apply_field_edit(
+        &mut w,
+        fid(
+            s.main_cube,
+            pbrviz::ecs::BuiltinIds::DEFAULT.pbr_material,
+            27
+        ),
+        FieldValue::Float(0.9)
+    )); // sss_r
 
     let m = w.materials().get(s.main_cube).unwrap();
     assert!(close(m.clearcoat_ior, 2.5));
@@ -71,7 +176,10 @@ fn v14_bsdf_ecs_fields_inspector_clamps_and_gpu_alignment() {
 
     let sn = snap(&w);
     assert_eq!(sn.instances.len(), 43);
-    assert!(sn.instances.iter().any(|i| close(i.material.extra[0], 100.0) && close(i.material.aniso_irid[0], -1.0)));
+    assert!(sn
+        .instances
+        .iter()
+        .any(|i| close(i.material.extra[0], 100.0) && close(i.material.aniso_irid[0], -1.0)));
 }
 
 #[test]
@@ -95,7 +203,10 @@ fn v14_eight_showcase_test_objects_on_floor() {
 
     // Iridescent Titanium: Belcour-Barla thin-film interference
     let ti = w.materials().get(s.test_objects[6]).unwrap();
-    assert_eq!(w.names().get(s.test_objects[6]), Some("Iridescent Titanium"));
+    assert_eq!(
+        w.names().get(s.test_objects[6]),
+        Some("Iridescent Titanium")
+    );
     assert!(close(ti.metallic, 0.95));
     assert!(close(ti.roughness, 0.18));
     assert!(close(ti.iridescence, 1.0));
@@ -120,19 +231,37 @@ fn v14_eight_showcase_test_objects_on_floor() {
 fn v14_render_graph_topological_sort_culling_cycles_and_lifetimes() {
     // 1. Out-of-order declaration: compiler must sort automatically from RAW dependencies & cull dead pass.
     let mut g = RenderGraphBuilder::<u32>::new();
-    let tex_desc = TextureDesc { width: 128, height: 128, depth_or_layers: 1, mip_levels: 1, format: "Rgba16Float", imported: false };
+    let tex_desc = TextureDesc {
+        width: 128,
+        height: 128,
+        depth_or_layers: 1,
+        mip_levels: 1,
+        format: "Rgba16Float",
+        imported: false,
+    };
     let r_a = g.create_texture("A", tex_desc);
     let r_b = g.create_texture("B", tex_desc);
     let r_dead = g.create_texture("Dead", tex_desc);
     let r_out = g.import_texture("Swapchain", tex_desc);
 
-    let _p_dead = g.add_pass("DeadDebugPass", PassKind::Compute, 99, |p| { p.write(r_dead); });
-    let _p_a = g.add_pass("ProduceA", PassKind::Render, 1, |p| { p.write(r_a); });
-    let _p_b = g.add_pass("ConsumeAProduceB", PassKind::Compute, 2, |p| { p.read(r_a).write(r_b); });
-    let _p_out = g.add_pass("PresentB", PassKind::Render, 3, |p| { p.read(r_b).write(r_out); });
+    let _p_dead = g.add_pass("DeadDebugPass", PassKind::Compute, 99, |p| {
+        p.write(r_dead);
+    });
+    let _p_a = g.add_pass("ProduceA", PassKind::Render, 1, |p| {
+        p.write(r_a);
+    });
+    let _p_b = g.add_pass("ConsumeAProduceB", PassKind::Compute, 2, |p| {
+        p.read(r_a).write(r_b);
+    });
+    let _p_out = g.add_pass("PresentB", PassKind::Render, 3, |p| {
+        p.read(r_b).write(r_out);
+    });
 
     let compiled = g.compile(&[r_out]).expect("acyclic graph compiles");
-    assert_eq!(compiled.pass_names(), vec!["ProduceA", "ConsumeAProduceB", "PresentB"]);
+    assert_eq!(
+        compiled.pass_names(),
+        vec!["ProduceA", "ConsumeAProduceB", "PresentB"]
+    );
     assert_eq!(compiled.culled_passes, vec!["DeadDebugPass"]);
 
     // Lifetimes: A lives [0..=1], B lives [1..=2], Swapchain lives [2..=2], Dead has no live lifetime.
@@ -150,8 +279,12 @@ fn v14_render_graph_topological_sort_culling_cycles_and_lifetimes() {
     // 2. Cycle detection must return Err(GraphError::CycleDetected)
     let mut cyc = RenderGraphBuilder::<u32>::new();
     let x = cyc.create_texture("X", tex_desc);
-    let p0 = cyc.add_pass("Pass0", PassKind::Compute, 0, |p| { p.write(x).depends_on(PassId(1)); });
-    let _p1 = cyc.add_pass("Pass1", PassKind::Compute, 1, |p| { p.read(x).depends_on(p0); });
+    let p0 = cyc.add_pass("Pass0", PassKind::Compute, 0, |p| {
+        p.write(x).depends_on(PassId(1));
+    });
+    let _p1 = cyc.add_pass("Pass1", PassKind::Compute, 1, |p| {
+        p.read(x).depends_on(p0);
+    });
     match cyc.compile(&[x]) {
         Err(GraphError::CycleDetected { involved }) => {
             assert!(involved.contains(&"Pass0") && involved.contains(&"Pass1"));
@@ -164,7 +297,10 @@ fn v14_render_graph_topological_sort_culling_cycles_and_lifetimes() {
 fn v14_engine_frame_graph_gi_on_and_gi_off_dead_pass_culling() {
     // GI ON: all 8 passes live and topologically ordered
     let on = build_engine_frame_graph(1080, 2340, true).expect("GI-on graph compiles");
-    assert!(on.culled_passes.is_empty(), "all 8 passes live when GI enabled");
+    assert!(
+        on.culled_passes.is_empty(),
+        "all 8 passes live when GI enabled"
+    );
     let names_on = on.pass_names();
     assert_eq!(names_on.len(), 8);
     let idx = |name: &str| names_on.iter().position(|&n| n == name).unwrap();
@@ -178,10 +314,22 @@ fn v14_engine_frame_graph_gi_on_and_gi_off_dead_pass_culling() {
 
     // GI OFF: HiZPyramidPass, VoxelInjectPass, VoxelMipmapPass, GiResolvePass, HistoryCopyPass auto-culled!
     let off = build_engine_frame_graph(1080, 2340, false).expect("GI-off graph compiles");
-    assert_eq!(off.pass_names(), vec!["ForwardMrtPass", "CompositePass", "ToneMapPass"]);
+    assert_eq!(
+        off.pass_names(),
+        vec!["ForwardMrtPass", "CompositePass", "ToneMapPass"]
+    );
     assert_eq!(off.culled_passes.len(), 5);
-    for culled in ["HiZPyramidPass", "VoxelInjectPass", "VoxelMipmapPass", "GiResolvePass", "HistoryCopyPass"] {
-        assert!(off.culled_passes.contains(&culled), "{culled} should be culled when GI is off");
+    for culled in [
+        "HiZPyramidPass",
+        "VoxelInjectPass",
+        "VoxelMipmapPass",
+        "GiResolvePass",
+        "HistoryCopyPass",
+    ] {
+        assert!(
+            off.culled_passes.contains(&culled),
+            "{culled} should be culled when GI is off"
+        );
     }
 }
 
@@ -192,11 +340,21 @@ fn v14_all_five_wgsl_shaders_and_14_entry_points_validate_with_naga() {
         ("pbr.wgsl", include_str!("../shaders/pbr.wgsl")),
         ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl")),
         ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl")),
-        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl")),
-        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl")),
+        (
+            "gi_resolve.wgsl",
+            include_str!("../shaders/gi_resolve.wgsl"),
+        ),
+        (
+            "gi_composite.wgsl",
+            include_str!("../shaders/gi_composite.wgsl"),
+        ),
     ] {
-        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
-        let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
+        let m = naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        let mut v = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        );
         v.validate(&m).unwrap_or_else(|e| panic!("{name}: {:?}", e));
         total_entries += m.entry_points.len();
     }

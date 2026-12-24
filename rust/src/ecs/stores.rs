@@ -3,12 +3,11 @@
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec3A};
 
 use super::entity::{sparse_lookup, sparse_set, Entity, NONE};
-use crate::mesh;
 use super::hierarchy::ParentingStore;
 use super::reflect::{FieldKind, FieldValue};
 use crate::input_state::InputFrame;
+use crate::mesh;
 use crate::scheduler::{BatchPool, BATCH_SIZE};
-
 
 // ---------------------------------------------------------------- Transform (SoA)
 
@@ -19,7 +18,13 @@ pub struct Transform {
     pub scale: Vec3A,
 }
 impl Default for Transform {
-    fn default() -> Self { Transform { pos: Vec3A::ZERO, rot: Quat::IDENTITY, scale: Vec3A::ONE } }
+    fn default() -> Self {
+        Transform {
+            pos: Vec3A::ZERO,
+            rot: Quat::IDENTITY,
+            scale: Vec3A::ONE,
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -35,13 +40,24 @@ pub struct TransformStore {
 }
 
 impl TransformStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, t: Transform) {
         if let Some(d) = self.dense_of(e) {
-            self.pos[d] = t.pos; self.rot[d] = t.rot; self.scale[d] = t.scale; return;
+            self.pos[d] = t.pos;
+            self.rot[d] = t.rot;
+            self.scale[d] = t.scale;
+            return;
         }
         self.revision = self.revision.wrapping_add(1);
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
@@ -49,10 +65,17 @@ impl TransformStore {
         self.pos.push(t.pos);
         self.rot.push(t.rot);
         self.scale.push(t.scale);
-        self.world_mat.push(Mat4::from_scale_rotation_translation(t.scale.into(), t.rot, t.pos.into()));
+        self.world_mat.push(Mat4::from_scale_rotation_translation(
+            t.scale.into(),
+            t.rot,
+            t.pos.into(),
+        ));
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.revision = self.revision.wrapping_add(1);
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
@@ -61,13 +84,21 @@ impl TransformStore {
         self.rot.swap_remove(d);
         self.scale.swap_remove(d);
         self.world_mat.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
     pub fn get(&self, e: Entity) -> Option<Transform> {
-        self.dense_of(e).map(|d| Transform { pos: self.pos[d], rot: self.rot[d], scale: self.scale[d] })
+        self.dense_of(e).map(|d| Transform {
+            pos: self.pos[d],
+            rot: self.rot[d],
+            scale: self.scale[d],
+        })
     }
-    pub fn world(&self, e: Entity) -> Option<Mat4> { self.dense_of(e).map(|d| self.world_mat[d]) }
+    pub fn world(&self, e: Entity) -> Option<Mat4> {
+        self.dense_of(e).map(|d| self.world_mat[d])
+    }
 }
 
 // ---------------------------------------------------------------- Spinner (SoA)
@@ -90,15 +121,26 @@ pub struct SpinnerStore {
 }
 
 impl SpinnerStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, s: Spinner, transforms: &TransformStore) {
         let axis = s.axis.try_normalize().unwrap_or(Vec3A::Y);
         let td = transforms.dense_of(e).map(|d| d as u32).unwrap_or(NONE);
         if let Some(d) = self.dense_of(e) {
-            self.axis[d] = axis; self.speed[d] = s.speed; self.transform_dense[d] = td; return;
+            self.axis[d] = axis;
+            self.speed[d] = s.speed;
+            self.transform_dense[d] = td;
+            return;
         }
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
         self.dense_entities.push(e.index);
@@ -107,20 +149,27 @@ impl SpinnerStore {
         self.transform_dense.push(td);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
         self.axis.swap_remove(d);
         self.speed.swap_remove(d);
         self.transform_dense.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
     /// Call after Transform removals (swap-remove moves dense slots) to refresh cached links.
     pub fn relink(&mut self, transforms: &TransformStore) {
         for i in 0..self.dense_entities.len() {
-            self.transform_dense[i] = sparse_lookup(&transforms.sparse, self.dense_entities[i]).map(|d| d as u32).unwrap_or(NONE);
+            self.transform_dense[i] = sparse_lookup(&transforms.sparse, self.dense_entities[i])
+                .map(|d| d as u32)
+                .unwrap_or(NONE);
         }
     }
 }
@@ -134,7 +183,9 @@ unsafe impl<T> Send for SendPtr<T> {}
 unsafe impl<T> Sync for SendPtr<T> {}
 impl<T> SendPtr<T> {
     /// Returns the raw pointer (a method call captures the whole wrapper, keeping it alive in closures).
-    pub(crate) fn get(&self) -> *mut T { self.0 }
+    pub(crate) fn get(&self) -> *mut T {
+        self.0
+    }
 }
 
 // ---------------------------------------------------------------- Systems
@@ -142,14 +193,21 @@ impl<T> SendPtr<T> {
 /// Rotate every spinner's Transform by Quat::from_axis_angle(axis, speed*dt), then normalize.
 /// Each spinner writes exactly one transform rotation, and an entity has at most one spinner, so the
 /// writes are disjoint: parallel chunks never alias.
-pub fn spinner_system(dt: f32, pool: &BatchPool, spinners: &SpinnerStore, transforms: &mut TransformStore) {
+pub fn spinner_system(
+    dt: f32,
+    pool: &BatchPool,
+    spinners: &SpinnerStore,
+    transforms: &mut TransformStore,
+) {
     let n = spinners.len();
     let rot_len = transforms.rot.len();
     let ptr = SendPtr(transforms.rot.as_mut_ptr());
     pool.parallel_for_batches(n, BATCH_SIZE, &|_worker, range| {
         for i in range {
             let td = spinners.transform_dense[i];
-            if td == NONE || td as usize >= rot_len { continue; }
+            if td == NONE || td as usize >= rot_len {
+                continue;
+            }
             let q = Quat::from_axis_angle(spinners.axis[i].into(), spinners.speed[i] * dt);
             // SAFETY: each spinner writes exactly one transform rotation and an entity has at most one
             // spinner, so batches write disjoint slots.
@@ -168,18 +226,34 @@ pub fn spinner_system(dt: f32, pool: &BatchPool, spinners: &SpinnerStore, transf
 ///   Depth 0 roots compute their local matrix in parallel; then each depth d = 1..=max is fully
 ///   parallel, reading the already-finalized world matrix of its parent (depth d-1) and writing only
 ///   its own slot, so there are no locks and no races.
-pub fn transform_matrix_system(pool: &BatchPool, transforms: &mut TransformStore, parenting: &mut ParentingStore) {
+pub fn transform_matrix_system(
+    pool: &BatchPool,
+    transforms: &mut TransformStore,
+    parenting: &mut ParentingStore,
+) {
     parenting.ensure_order(transforms);
     let n = transforms.len();
-    if n == 0 { return; }
-    let TransformStore { pos, rot, scale, world_mat, .. } = transforms;
+    if n == 0 {
+        return;
+    }
+    let TransformStore {
+        pos,
+        rot,
+        scale,
+        world_mat,
+        ..
+    } = transforms;
     let out = SendPtr(world_mat.as_mut_ptr());
     if parenting.max_depth == 0 || parenting.level_ranges.len() <= 1 {
         pool.parallel_for_batches(n, BATCH_SIZE, &|_worker, range| {
             for i in range {
                 // SAFETY: disjoint batch ranges of the dense arrays.
                 unsafe {
-                    *out.get().add(i) = Mat4::from_scale_rotation_translation(scale[i].into(), rot[i], pos[i].into());
+                    *out.get().add(i) = Mat4::from_scale_rotation_translation(
+                        scale[i].into(),
+                        rot[i],
+                        pos[i].into(),
+                    );
                 }
             }
         });
@@ -189,18 +263,25 @@ pub fn transform_matrix_system(pool: &BatchPool, transforms: &mut TransformStore
     let porder = &parenting.ordered_parent_transform_dense;
     for (level, lr) in parenting.level_ranges.iter().enumerate() {
         let len = lr.len();
-        if len == 0 { continue; }
+        if len == 0 {
+            continue;
+        }
         let base = lr.start;
         pool.parallel_for_batches(len, BATCH_SIZE, &|_worker, range| {
             for k in range {
                 let o = base + k;
                 let t = order[o] as usize;
-                let local = Mat4::from_scale_rotation_translation(scale[t].into(), rot[t], pos[t].into());
+                let local =
+                    Mat4::from_scale_rotation_translation(scale[t].into(), rot[t], pos[t].into());
                 // SAFETY: entries of this level write disjoint transform slots (each transform appears once);
                 // parents live at a strictly shallower level that has already finished.
                 unsafe {
                     let pt = porder[o];
-                    let m = if level == 0 || pt == NONE { local } else { *out.get().add(pt as usize) * local };
+                    let m = if level == 0 || pt == NONE {
+                        local
+                    } else {
+                        *out.get().add(pt as usize) * local
+                    };
                     *out.get().add(t) = m;
                 }
             }
@@ -210,7 +291,6 @@ pub fn transform_matrix_system(pool: &BatchPool, transforms: &mut TransformStore
 
 /// World: owns the pool and every component storage.
 
-
 // ---------------------------------------------------------------- Button (SoA)
 
 #[derive(Clone, Copy, Debug)]
@@ -219,7 +299,12 @@ pub struct Button {
     pub transition_speed: f32,
 }
 impl Default for Button {
-    fn default() -> Self { Button { hit_radius: 1.3, transition_speed: 2.2 } }
+    fn default() -> Self {
+        Button {
+            hit_radius: 1.3,
+            transition_speed: 2.2,
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -235,17 +320,31 @@ pub struct ButtonStore {
 }
 
 #[inline]
-pub fn smoothstep01(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+pub fn smoothstep01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 impl ButtonStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity, b: Button, transforms: &TransformStore) {
         let td = transforms.dense_of(e).map(|d| d as u32).unwrap_or(NONE);
         if let Some(d) = self.dense_of(e) {
-            self.hit_radius[d] = b.hit_radius; self.transition_speed[d] = b.transition_speed; self.transform_dense[d] = td; return;
+            self.hit_radius[d] = b.hit_radius;
+            self.transition_speed[d] = b.transition_speed;
+            self.transform_dense[d] = td;
+            return;
         }
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
         self.dense_entities.push(e.index);
@@ -257,7 +356,10 @@ impl ButtonStore {
         self.transition_speed.push(b.transition_speed);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -267,17 +369,23 @@ impl ButtonStore {
         self.linear_t.swap_remove(d);
         self.morph.swap_remove(d);
         self.transition_speed.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
     pub fn relink(&mut self, transforms: &TransformStore) {
         for i in 0..self.dense_entities.len() {
-            self.transform_dense[i] = sparse_lookup(&transforms.sparse, self.dense_entities[i]).map(|d| d as u32).unwrap_or(NONE);
+            self.transform_dense[i] = sparse_lookup(&transforms.sparse, self.dense_entities[i])
+                .map(|d| d as u32)
+                .unwrap_or(NONE);
         }
     }
     /// Morph value for a transform dense slot (0 if that transform has no Button).
     pub fn morph_for_transform_entity(&self, entity_index: u32) -> f32 {
-        sparse_lookup(&self.sparse, entity_index).map(|d| self.morph[d]).unwrap_or(0.0)
+        sparse_lookup(&self.sparse, entity_index)
+            .map(|d| self.morph[d])
+            .unwrap_or(0.0)
     }
 }
 
@@ -287,7 +395,9 @@ fn sd_octahedron(p: Vec3, r: f32) -> f32 {
 }
 fn sd_morphed(p: Vec3, morph: f32) -> f32 {
     let a = mesh::sd_chamfered_cube(p, mesh::CUBE_HALF, mesh::CUBE_CHAMFER);
-    if morph <= 0.0 { return a; }
+    if morph <= 0.0 {
+        return a;
+    }
     let b = sd_octahedron(p, mesh::DIAMOND_RADIUS);
     a + (b - a) * morph
 }
@@ -297,7 +407,9 @@ fn ray_sphere(o: Vec3, d: Vec3, r: f32) -> Option<(f32, f32)> {
     let b = o.dot(d);
     let c = o.dot(o) - r * r;
     let disc = b * b - c;
-    if disc < 0.0 { return None; }
+    if disc < 0.0 {
+        return None;
+    }
     let s = disc.sqrt();
     Some((-b - s, -b + s))
 }
@@ -305,40 +417,61 @@ fn ray_sphere(o: Vec3, d: Vec3, r: f32) -> Option<(f32, f32)> {
 /// Sphere-trace the blended SDF along a local ray within [t0, t1]. Returns hit t.
 fn trace_local(o: Vec3, d: Vec3, morph: f32, t0: f32, t1: f32) -> Option<f32> {
     let mut t = t0.max(0.0);
-    if sd_morphed(o + d * t, morph) <= 0.0 { return Some(t); } // starts inside
+    if sd_morphed(o + d * t, morph) <= 0.0 {
+        return Some(t);
+    } // starts inside
     for _ in 0..64 {
         let dist = sd_morphed(o + d * t, morph);
-        if dist < 1e-4 { return Some(t); }
+        if dist < 1e-4 {
+            return Some(t);
+        }
         // blended SDFs are not exact distance fields; step conservatively
         t += (dist * 0.9).max(1e-4);
-        if t > t1 { return None; }
+        if t > t1 {
+            return None;
+        }
     }
     None
 }
 
 /// For each world-space tap ray (origin, dir), find the closest Button hit (in its current morphed
 /// shape, accounting for the entity rotation/scale) and flip its toggle. Returns number of hits.
-pub fn button_raycast_system(rays: &[(Vec3, Vec3)], buttons: &mut ButtonStore, transforms: &TransformStore) -> u32 {
+pub fn button_raycast_system(
+    rays: &[(Vec3, Vec3)],
+    buttons: &mut ButtonStore,
+    transforms: &TransformStore,
+) -> u32 {
     let mut hits = 0;
     for &(ro, rd) in rays {
         let rd = rd.normalize_or_zero();
         let mut best: Option<(f32, usize)> = None;
         for i in 0..buttons.len() {
             let td = buttons.transform_dense[i];
-            if td == NONE || td as usize >= transforms.len() { continue; }
+            if td == NONE || td as usize >= transforms.len() {
+                continue;
+            }
             let td = td as usize;
             let inv = transforms.world_mat[td].inverse();
             let lo = inv.transform_point3(ro);
             let ld_v = inv.transform_vector3(rd);
             let ld_len = ld_v.length();
-            if ld_len < 1e-12 { continue; }
+            if ld_len < 1e-12 {
+                continue;
+            }
             let ld = ld_v / ld_len;
-            let (t_in, t_out) = match ray_sphere(lo, ld, buttons.hit_radius[i]) { Some(x) => x, None => continue };
-            if t_out < 0.0 { continue; }
+            let (t_in, t_out) = match ray_sphere(lo, ld, buttons.hit_radius[i]) {
+                Some(x) => x,
+                None => continue,
+            };
+            if t_out < 0.0 {
+                continue;
+            }
             if let Some(tl) = trace_local(lo, ld, buttons.morph[i], t_in, t_out) {
                 // convert local param back to world distance along rd
                 let tw = tl / ld_len;
-                if best.map(|(bt, _)| tw < bt).unwrap_or(true) { best = Some((tw, i)); }
+                if best.map(|(bt, _)| tw < bt).unwrap_or(true) {
+                    best = Some((tw, i));
+                }
             }
         }
         if let Some((_, i)) = best {
@@ -356,7 +489,11 @@ pub fn button_morph_system(dt: f32, pool: &BatchPool, b: &mut ButtonStore) {
     fn step(t: &mut f32, m: &mut f32, target: u8, speed: f32, dt: f32) {
         let target = target as f32;
         let d = speed * dt;
-        if *t < target { *t = (*t + d).min(target); } else if *t > target { *t = (*t - d).max(target); }
+        if *t < target {
+            *t = (*t + d).min(target);
+        } else if *t > target {
+            *t = (*t - d).max(target);
+        }
         *m = smoothstep01(*t);
     }
     let toggled = &b.toggled[..];
@@ -366,12 +503,18 @@ pub fn button_morph_system(dt: f32, pool: &BatchPool, b: &mut ButtonStore) {
     pool.parallel_for_batches(n, BATCH_SIZE, &|_worker, range| {
         for i in range {
             // SAFETY: disjoint batch ranges.
-            unsafe { step(&mut *lt.get().add(i), &mut *mp.get().add(i), toggled[i], speed[i], dt); }
+            unsafe {
+                step(
+                    &mut *lt.get().add(i),
+                    &mut *mp.get().add(i),
+                    toggled[i],
+                    speed[i],
+                    dt,
+                );
+            }
         }
     });
 }
-
-
 
 // ---------------------------------------------------------------- UserInput (SoA)
 
@@ -388,12 +531,22 @@ pub struct UserInputStore {
 }
 
 impl UserInputStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
     pub fn insert(&mut self, e: Entity) {
-        if self.dense_of(e).is_some() { return; }
+        if self.dense_of(e).is_some() {
+            return;
+        }
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
         self.dense_entities.push(e.index);
         self.move_axes.push(Vec2::ZERO);
@@ -404,7 +557,10 @@ impl UserInputStore {
         self.cycle_mode.push(false);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -414,7 +570,9 @@ impl UserInputStore {
         self.sprint.swap_remove(d);
         self.vertical.swap_remove(d);
         self.cycle_mode.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
 }
@@ -446,7 +604,14 @@ pub struct CharacterController {
     pub look_sensitivity: f32,
 }
 impl Default for CharacterController {
-    fn default() -> Self { CharacterController { yaw: 0.0, pitch: 0.0, move_speed: 4.0, look_sensitivity: 1.0 } }
+    fn default() -> Self {
+        CharacterController {
+            yaw: 0.0,
+            pitch: 0.0,
+            move_speed: 4.0,
+            look_sensitivity: 1.0,
+        }
+    }
 }
 
 #[derive(Default, Debug)]
@@ -463,29 +628,59 @@ pub struct CharacterControllerStore {
 }
 
 impl CharacterControllerStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
-    pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
-    pub fn insert(&mut self, e: Entity, c: CharacterController, transforms: &TransformStore, inputs: &UserInputStore) {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
+    pub fn dense_of(&self, e: Entity) -> Option<usize> {
+        sparse_lookup(&self.sparse, e.index)
+    }
+    pub fn insert(
+        &mut self,
+        e: Entity,
+        c: CharacterController,
+        transforms: &TransformStore,
+        inputs: &UserInputStore,
+    ) {
         let td = transforms.dense_of(e).map(|d| d as u32).unwrap_or(NONE);
         let id = inputs.dense_of(e).map(|d| d as u32).unwrap_or(NONE);
         if let Some(d) = self.dense_of(e) {
-            self.yaw[d] = c.yaw; self.pitch[d] = if c.pitch.is_nan() { 0.0 } else { c.pitch.clamp(MIN_PITCH, MAX_PITCH) }; self.move_speed[d] = c.move_speed; self.look_sensitivity[d] = c.look_sensitivity;
-            self.transform_dense[d] = td; self.input_dense[d] = id; return;
+            self.yaw[d] = c.yaw;
+            self.pitch[d] = if c.pitch.is_nan() {
+                0.0
+            } else {
+                c.pitch.clamp(MIN_PITCH, MAX_PITCH)
+            };
+            self.move_speed[d] = c.move_speed;
+            self.look_sensitivity[d] = c.look_sensitivity;
+            self.transform_dense[d] = td;
+            self.input_dense[d] = id;
+            return;
         }
         sparse_set(&mut self.sparse, e.index, self.dense_entities.len() as u32);
         self.dense_entities.push(e.index);
         self.transform_dense.push(td);
         self.input_dense.push(id);
         self.yaw.push(c.yaw);
-        self.pitch.push(if c.pitch.is_nan() { 0.0 } else { c.pitch.clamp(MIN_PITCH, MAX_PITCH) });
+        self.pitch.push(if c.pitch.is_nan() {
+            0.0
+        } else {
+            c.pitch.clamp(MIN_PITCH, MAX_PITCH)
+        });
         self.move_speed.push(c.move_speed);
         self.look_sensitivity.push(c.look_sensitivity);
         self.velocity.push(Vec3A::ZERO);
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.sparse[e.index as usize] = NONE;
         let last = self.dense_entities.len() - 1;
         self.dense_entities.swap_remove(d);
@@ -496,14 +691,20 @@ impl CharacterControllerStore {
         self.move_speed.swap_remove(d);
         self.look_sensitivity.swap_remove(d);
         self.velocity.swap_remove(d);
-        if d != last { self.sparse[self.dense_entities[d] as usize] = d as u32; }
+        if d != last {
+            self.sparse[self.dense_entities[d] as usize] = d as u32;
+        }
         true
     }
     pub fn relink(&mut self, transforms: &TransformStore, inputs: &UserInputStore) {
         for i in 0..self.dense_entities.len() {
             let e = self.dense_entities[i];
-            self.transform_dense[i] = sparse_lookup(&transforms.sparse, e).map(|d| d as u32).unwrap_or(NONE);
-            self.input_dense[i] = sparse_lookup(&inputs.sparse, e).map(|d| d as u32).unwrap_or(NONE);
+            self.transform_dense[i] = sparse_lookup(&transforms.sparse, e)
+                .map(|d| d as u32)
+                .unwrap_or(NONE);
+            self.input_dense[i] = sparse_lookup(&inputs.sparse, e)
+                .map(|d| d as u32)
+                .unwrap_or(NONE);
         }
     }
 }
@@ -532,14 +733,26 @@ pub fn character_controller_system_ex(
     locomotions: Option<&crate::locomotion::LocomotionControllerStore>,
 ) {
     let n = c.len();
-    if n == 0 { return; }
+    if n == 0 {
+        return;
+    }
     let tlen = transforms.pos.len();
     let ilen = inputs.len();
     let pos_ptr = SendPtr(transforms.pos.as_mut_ptr());
     let rot_ptr = SendPtr(transforms.rot.as_mut_ptr());
     let look_ptr = SendPtr(inputs.look_delta.as_mut_ptr());
     let axes: &[Vec2] = &inputs.move_axes;
-    let CharacterControllerStore { dense_entities, transform_dense, input_dense, yaw, pitch, move_speed, look_sensitivity, velocity, .. } = c;
+    let CharacterControllerStore {
+        dense_entities,
+        transform_dense,
+        input_dense,
+        yaw,
+        pitch,
+        move_speed,
+        look_sensitivity,
+        velocity,
+        ..
+    } = c;
     let yaw_p = SendPtr(yaw.as_mut_ptr());
     let pitch_p = SendPtr(pitch.as_mut_ptr());
     let vel_p = SendPtr(velocity.as_mut_ptr());
@@ -563,7 +776,9 @@ pub fn character_controller_system_ex(
                     l
                 };
                 (axes[idi], look)
-            } else { (Vec2::ZERO, Vec2::ZERO) };
+            } else {
+                (Vec2::ZERO, Vec2::ZERO)
+            };
             let has_loco = sparse_lookup(loco_sparse, de[i]).is_some();
             // SAFETY: disjoint batch ranges over controller columns.
             unsafe {
@@ -572,7 +787,11 @@ pub fn character_controller_system_ex(
                 *y = (*y + look.x * ls[i]).rem_euclid(std::f32::consts::TAU);
                 // hard pitch lock: never beyond +/-85 deg, no wraparound, no upside-down flip
                 let np = *p + look.y * ls[i];
-                *p = if np.is_nan() { *p } else { np.clamp(MIN_PITCH, MAX_PITCH) };
+                *p = if np.is_nan() {
+                    *p
+                } else {
+                    np.clamp(MIN_PITCH, MAX_PITCH)
+                };
                 let rot = Quat::from_euler(EulerRot::YXZ, *y, *p, 0.0);
                 let t = td[i];
                 if has_loco {
@@ -582,7 +801,9 @@ pub fn character_controller_system_ex(
                 } else {
                     let forward = rot * Vec3::NEG_Z;
                     let right = rot * Vec3::X;
-                    if axes_v.length_squared() > 1.0 { axes_v = axes_v.normalize(); }
+                    if axes_v.length_squared() > 1.0 {
+                        axes_v = axes_v.normalize();
+                    }
                     let wish = forward * axes_v.y + right * axes_v.x;
                     let v = Vec3A::from(wish * sp[i]);
                     *vel_p.get().add(i) = v;
@@ -620,7 +841,11 @@ impl Default for MeshRenderer {
 impl MeshRenderer {
     #[inline]
     pub const fn new(mesh: mesh::MeshHandle) -> Self {
-        Self { mesh, visible: true, cast_shadows: true }
+        Self {
+            mesh,
+            visible: true,
+            cast_shadows: true,
+        }
     }
 }
 
@@ -646,7 +871,6 @@ crate::define_soa_store!(MeshRendererStore, MeshRenderer, {
 
 /// Compatibility alias for legacy code referencing `RenderableStore`.
 pub type RenderableStore = MeshRendererStore;
-
 
 // ---------------------------------------------------------------- Declarative ErasedStore reflection
 

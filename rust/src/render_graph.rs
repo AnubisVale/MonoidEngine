@@ -95,18 +95,31 @@ pub struct PassBuilder {
 
 impl PassBuilder {
     fn new() -> Self {
-        Self { uses: Vec::new(), side_effect: false, explicit_deps: Vec::new() }
+        Self {
+            uses: Vec::new(),
+            side_effect: false,
+            explicit_deps: Vec::new(),
+        }
     }
     pub fn read(&mut self, resource: ResourceId) -> &mut Self {
-        self.uses.push(ResourceUse { resource, access: Access::Read });
+        self.uses.push(ResourceUse {
+            resource,
+            access: Access::Read,
+        });
         self
     }
     pub fn write(&mut self, resource: ResourceId) -> &mut Self {
-        self.uses.push(ResourceUse { resource, access: Access::Write });
+        self.uses.push(ResourceUse {
+            resource,
+            access: Access::Write,
+        });
         self
     }
     pub fn read_write(&mut self, resource: ResourceId) -> &mut Self {
-        self.uses.push(ResourceUse { resource, access: Access::ReadWrite });
+        self.uses.push(ResourceUse {
+            resource,
+            access: Access::ReadWrite,
+        });
         self
     }
     pub fn side_effect(&mut self) -> &mut Self {
@@ -184,7 +197,10 @@ impl<K> Default for RenderGraphBuilder<K> {
 
 impl<K> RenderGraphBuilder<K> {
     pub fn new() -> Self {
-        Self { resources: Vec::new(), passes: Vec::new() }
+        Self {
+            resources: Vec::new(),
+            passes: Vec::new(),
+        }
     }
 
     pub fn import_texture(&mut self, name: &'static str, mut desc: TextureDesc) -> ResourceId {
@@ -207,9 +223,19 @@ impl<K> RenderGraphBuilder<K> {
         self.push_resource(name, ResourceKind::Buffer(desc), false)
     }
 
-    fn push_resource(&mut self, name: &'static str, kind: ResourceKind, imported: bool) -> ResourceId {
+    fn push_resource(
+        &mut self,
+        name: &'static str,
+        kind: ResourceKind,
+        imported: bool,
+    ) -> ResourceId {
         let id = ResourceId(self.resources.len() as u32);
-        self.resources.push(ResourceMeta { id, name, kind, imported });
+        self.resources.push(ResourceMeta {
+            id,
+            name,
+            kind,
+            imported,
+        });
         id
     }
 
@@ -262,12 +288,13 @@ impl<K> RenderGraphBuilder<K> {
         // 2. Synthesize dependency edges (u -> v means pass u must execute before pass v).
         let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_passes];
         let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n_passes];
-        let add_edge = |adj: &mut Vec<Vec<usize>>, rev: &mut Vec<Vec<usize>>, u: usize, v: usize| {
-            if !adj[u].contains(&v) {
-                adj[u].push(v);
-                rev[v].push(u);
-            }
-        };
+        let add_edge =
+            |adj: &mut Vec<Vec<usize>>, rev: &mut Vec<Vec<usize>>, u: usize, v: usize| {
+                if !adj[u].contains(&v) {
+                    adj[u].push(v);
+                    rev[v].push(u);
+                }
+            };
 
         let mut last_writer: Vec<Option<usize>> = vec![None; n_res];
         let mut readers_since_write: Vec<Vec<usize>> = vec![Vec::new(); n_res];
@@ -351,7 +378,10 @@ impl<K> RenderGraphBuilder<K> {
         let mut live = vec![false; n_passes];
         let mut rq = VecDeque::new();
         for (pi, p) in self.passes.iter().enumerate() {
-            let writes_final = p.uses.iter().any(|u| u.access.is_write() && final_outputs.contains(&u.resource));
+            let writes_final = p
+                .uses
+                .iter()
+                .any(|u| u.access.is_write() && final_outputs.contains(&u.resource));
             if p.side_effect || writes_final {
                 live[pi] = true;
                 rq.push_back(pi);
@@ -411,7 +441,12 @@ impl<K> RenderGraphBuilder<K> {
             .iter()
             .map(|&i| {
                 let p = &self.passes[i];
-                CompiledPass { id: p.id, name: p.name, kind: p.kind, key: p.key }
+                CompiledPass {
+                    id: p.id,
+                    name: p.name,
+                    kind: p.kind,
+                    key: p.key,
+                }
             })
             .collect();
 
@@ -515,59 +550,99 @@ pub fn build_engine_frame_graph(
     let prev_hdr = g.import_texture("prev_hdr", tex2d(fw, fh, 1, "Rgba16Float"));
     let swapchain = g.import_texture("swapchain", tex2d(fw, fh, 1, "Surface"));
 
-    g.add_pass("ForwardMrtPass", PassKind::Render, FramePassKey::ForwardMrt, |p| {
-        p.write(direct_hdr)
-            .write(g_normal_rough)
-            .write(g_albedo_metal)
-            .write(g_coat_ior)
-            .write(depth);
-    });
+    g.add_pass(
+        "ForwardMrtPass",
+        PassKind::Render,
+        FramePassKey::ForwardMrt,
+        |p| {
+            p.write(direct_hdr)
+                .write(g_normal_rough)
+                .write(g_albedo_metal)
+                .write(g_coat_ior)
+                .write(depth);
+        },
+    );
 
-    g.add_pass("HiZPyramidPass", PassKind::Compute, FramePassKey::HiZPyramid, |p| {
-        p.read(depth).write(hiz_depth);
-    });
+    g.add_pass(
+        "HiZPyramidPass",
+        PassKind::Compute,
+        FramePassKey::HiZPyramid,
+        |p| {
+            p.read(depth).write(hiz_depth);
+        },
+    );
 
-    g.add_pass("VoxelInjectPass", PassKind::Compute, FramePassKey::VoxelInject, |p| {
-        p.read(voxel_prev).write(voxel_curr);
-    });
+    g.add_pass(
+        "VoxelInjectPass",
+        PassKind::Compute,
+        FramePassKey::VoxelInject,
+        |p| {
+            p.read(voxel_prev).write(voxel_curr);
+        },
+    );
 
-    g.add_pass("VoxelMipmapPass", PassKind::Compute, FramePassKey::VoxelMipmap, |p| {
-        p.read_write(voxel_curr);
-    });
+    g.add_pass(
+        "VoxelMipmapPass",
+        PassKind::Compute,
+        FramePassKey::VoxelMipmap,
+        |p| {
+            p.read_write(voxel_curr);
+        },
+    );
 
-    g.add_pass("GiResolvePass", PassKind::Compute, FramePassKey::GiResolve, |p| {
-        p.read(hiz_depth)
-            .read(g_normal_rough)
-            .read(g_albedo_metal)
-            .read(g_coat_ior)
-            .read(prev_hdr)
-            .read(voxel_curr)
-            .write(gi_diffuse)
-            .write(gi_specular);
-    });
+    g.add_pass(
+        "GiResolvePass",
+        PassKind::Compute,
+        FramePassKey::GiResolve,
+        |p| {
+            p.read(hiz_depth)
+                .read(g_normal_rough)
+                .read(g_albedo_metal)
+                .read(g_coat_ior)
+                .read(prev_hdr)
+                .read(voxel_curr)
+                .write(gi_diffuse)
+                .write(gi_specular);
+        },
+    );
 
-    g.add_pass("CompositePass", PassKind::Render, FramePassKey::Composite, |p| {
-        p.read(direct_hdr)
-            .read(g_normal_rough)
-            .read(g_albedo_metal)
-            .read(g_coat_ior)
-            .read(depth);
-        if gi_enabled {
-            p.read(hiz_depth).read(gi_diffuse).read(gi_specular);
-        }
-        p.write(lit_hdr);
-    });
+    g.add_pass(
+        "CompositePass",
+        PassKind::Render,
+        FramePassKey::Composite,
+        |p| {
+            p.read(direct_hdr)
+                .read(g_normal_rough)
+                .read(g_albedo_metal)
+                .read(g_coat_ior)
+                .read(depth);
+            if gi_enabled {
+                p.read(hiz_depth).read(gi_diffuse).read(gi_specular);
+            }
+            p.write(lit_hdr);
+        },
+    );
 
-    g.add_pass("HistoryCopyPass", PassKind::Transfer, FramePassKey::HistoryCopy, |p| {
-        p.read(lit_hdr).write(prev_hdr);
-        if gi_enabled {
-            p.side_effect();
-        }
-    });
+    g.add_pass(
+        "HistoryCopyPass",
+        PassKind::Transfer,
+        FramePassKey::HistoryCopy,
+        |p| {
+            p.read(lit_hdr).write(prev_hdr);
+            if gi_enabled {
+                p.side_effect();
+            }
+        },
+    );
 
-    g.add_pass("ToneMapPass", PassKind::Render, FramePassKey::ToneMap, |p| {
-        p.read(lit_hdr).write(swapchain);
-    });
+    g.add_pass(
+        "ToneMapPass",
+        PassKind::Render,
+        FramePassKey::ToneMap,
+        |p| {
+            p.read(lit_hdr).write(swapchain);
+        },
+    );
 
     g.compile(&[swapchain])
 }
@@ -585,20 +660,45 @@ mod tests {
         bad.add_pass("p", PassKind::Render, "p", |pb| {
             pb.write(ResourceId(999));
         });
-        assert!(matches!(bad.compile(&[ResourceId(999)]), Err(GraphError::UnknownResource(_))));
+        assert!(matches!(
+            bad.compile(&[ResourceId(999)]),
+            Err(GraphError::UnknownResource(_))
+        ));
 
         let mut g = RenderGraphBuilder::new();
-        let tex = g.create_texture("r", TextureDesc {
-            width: 64, height: 64, depth_or_layers: 1, mip_levels: 1, format: "rgba8", imported: false,
-        });
-        let buf = g.create_buffer("b", BufferDesc { size: 128, imported: false });
+        let tex = g.create_texture(
+            "r",
+            TextureDesc {
+                width: 64,
+                height: 64,
+                depth_or_layers: 1,
+                mip_levels: 1,
+                format: "rgba8",
+                imported: false,
+            },
+        );
+        let buf = g.create_buffer(
+            "b",
+            BufferDesc {
+                size: 128,
+                imported: false,
+            },
+        );
         let p0 = g.add_pass("p0", PassKind::Compute, "p0", |pb| {
             pb.write(tex);
             pb.write(buf);
         });
-        let out = g.create_texture("out", TextureDesc {
-            width: 64, height: 64, depth_or_layers: 1, mip_levels: 1, format: "rgba8", imported: false,
-        });
+        let out = g.create_texture(
+            "out",
+            TextureDesc {
+                width: 64,
+                height: 64,
+                depth_or_layers: 1,
+                mip_levels: 1,
+                format: "rgba8",
+                imported: false,
+            },
+        );
         let _p1 = g.add_pass("p1", PassKind::Render, "p1", |pb| {
             pb.read(tex);
             pb.read(buf);
@@ -614,7 +714,13 @@ mod tests {
         assert!(g_on.execution_order.len() > g_off.execution_order.len());
         assert!(!g_off.culled_passes.is_empty());
         assert!(!g_on.lifetimes.is_empty());
-        assert!(g_on.execution_order.iter().any(|p| p.key == FramePassKey::GiResolve));
-        assert!(!g_off.execution_order.iter().any(|p| p.key == FramePassKey::GiResolve));
+        assert!(g_on
+            .execution_order
+            .iter()
+            .any(|p| p.key == FramePassKey::GiResolve));
+        assert!(!g_off
+            .execution_order
+            .iter()
+            .any(|p| p.key == FramePassKey::GiResolve));
     }
 }

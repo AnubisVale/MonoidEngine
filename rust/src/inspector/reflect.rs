@@ -41,7 +41,9 @@ pub fn read_field_value(world: &World, id: FieldId) -> Option<FieldValue> {
     if !world.entities.is_alive(id.entity) {
         return None;
     }
-    world.store_by_id(id.component)?.read_field(id.entity, id.field_idx)
+    world
+        .store_by_id(id.component)?
+        .read_field(id.entity, id.field_idx)
 }
 
 /// Inspect all inspectable components and live fields on an entity via its presence bitset.
@@ -51,7 +53,9 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
     }
     let mut out = Vec::new();
     for comp_id in world.components_on(entity) {
-        let Some(store) = world.store_by_id(comp_id) else { continue };
+        let Some(store) = world.store_by_id(comp_id) else {
+            continue;
+        };
         if !store.inspectable() {
             continue;
         }
@@ -61,7 +65,11 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
             let field_idx = i as u8;
             if let Some(value) = store.read_field(entity, field_idx) {
                 fields.push(FieldDescriptor {
-                    id: FieldId { entity, component: comp_id, field_idx },
+                    id: FieldId {
+                        entity,
+                        component: comp_id,
+                        field_idx,
+                    },
                     name: meta.name,
                     kind: meta.kind,
                     value,
@@ -79,7 +87,11 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
 }
 
 /// Typed fallible field edit routed generically through `ErasedStore::write_field`.
-pub fn try_apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> Result<(), EcsError> {
+pub fn try_apply_field_edit(
+    world: &mut World,
+    id: FieldId,
+    val: FieldValue,
+) -> Result<(), EcsError> {
     if !world.entities.is_alive(id.entity) {
         return Err(EcsError::DeadEntity(id.entity));
     }

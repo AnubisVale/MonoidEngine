@@ -7,15 +7,18 @@
 //!   one node at a time, each fanned out across the pool (zero cross-system race surface).
 //! * `TempWriteBuffers<T>` / `CommandBuffers`: opt-in, cache-line-aligned per-worker output buffers flushed
 //!   deterministically at the end of a node.
-use crate::ecs::{button_morph_system, button_raycast_system, character_controller_system_ex, input_ingest_system,
-    spinner_system, transform_matrix_system, BuiltinIds, ButtonStore, CharacterControllerStore, Entity,
-    ParentingStore, SpinnerStore, TransformStore, UserInputStore, World};
-use crate::locomotion::LocomotionControllerStore;
-use crate::ui::{CanvasStore, RectTransformStore, UIScrollViewStore};
-use crate::locomotion::locomotion_system;
+use crate::ecs::{
+    button_morph_system, button_raycast_system, character_controller_system_ex,
+    input_ingest_system, spinner_system, transform_matrix_system, BuiltinIds, ButtonStore,
+    CharacterControllerStore, Entity, ParentingStore, SpinnerStore, TransformStore, UserInputStore,
+    World,
+};
 use crate::input_state::InputFrame;
+use crate::locomotion::locomotion_system;
+use crate::locomotion::LocomotionControllerStore;
 use crate::tap_queue::Ray;
 use crate::ui::{ui_layout_system, ui_pointer_system, PointerEvent};
+use crate::ui::{CanvasStore, RectTransformStore, UIScrollViewStore};
 use std::cell::UnsafeCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -52,7 +55,11 @@ struct Shared {
 unsafe impl Send for Shared {}
 unsafe impl Sync for Shared {}
 
-fn trampoline<F: Fn(usize, Range<usize>) + Sync>(data: *const (), worker: usize, range: Range<usize>) {
+fn trampoline<F: Fn(usize, Range<usize>) + Sync>(
+    data: *const (),
+    worker: usize,
+    range: Range<usize>,
+) {
     // SAFETY: data points to the live closure `F` for the duration of the job.
     let f = unsafe { &*(data as *const F) };
     f(worker, range);
@@ -66,7 +73,10 @@ pub struct BatchPool {
 
 impl BatchPool {
     pub fn new() -> Self {
-        let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
+        let n = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8);
         Self::with_workers(n)
     }
     pub fn with_workers(n: usize) -> Self {
@@ -88,13 +98,26 @@ impl BatchPool {
                     .expect("spawn ecs worker"),
             );
         }
-        BatchPool { shared, workers, num_workers: n }
+        BatchPool {
+            shared,
+            workers,
+            num_workers: n,
+        }
     }
-    pub fn num_workers(&self) -> usize { self.num_workers }
+    pub fn num_workers(&self) -> usize {
+        self.num_workers
+    }
 
     /// Run `f(worker_id, range)` over `0..total_len` in batches. Small jobs run inline on worker 0.
-    pub fn parallel_for_batches<F: Fn(usize, Range<usize>) + Sync>(&self, total_len: usize, batch_size: usize, f: &F) {
-        if total_len == 0 { return; }
+    pub fn parallel_for_batches<F: Fn(usize, Range<usize>) + Sync>(
+        &self,
+        total_len: usize,
+        batch_size: usize,
+        f: &F,
+    ) {
+        if total_len == 0 {
+            return;
+        }
         let batch_size = batch_size.max(1);
         if total_len <= batch_size || total_len < PARALLEL_THRESHOLD || self.num_workers == 1 {
             f(0, 0..total_len);
@@ -110,7 +133,9 @@ impl BatchPool {
         };
         {
             let _g = self.shared.lock.lock().unwrap_or_else(|p| p.into_inner());
-            unsafe { *self.shared.job.get() = Some(&job as *const Job); }
+            unsafe {
+                *self.shared.job.get() = Some(&job as *const Job);
+            }
             self.shared.job_epoch.fetch_add(1, Ordering::Release);
             self.shared.cv.notify_all();
         }
@@ -122,7 +147,9 @@ impl BatchPool {
         }
         {
             let _g = self.shared.lock.lock().unwrap_or_else(|p| p.into_inner());
-            unsafe { *self.shared.job.get() = None; }
+            unsafe {
+                *self.shared.job.get() = None;
+            }
         }
     }
 
@@ -132,22 +159,30 @@ impl BatchPool {
             self.shared.shutdown.store(true, Ordering::Release);
             self.shared.cv.notify_all();
         }
-        for w in self.workers.drain(..) { let _ = w.join(); }
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
     }
 }
 
 impl Default for BatchPool {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Drop for BatchPool {
-    fn drop(&mut self) { self.shutdown(); }
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 fn run_job(job: &Job, worker: usize) {
     loop {
         let start = job.next_idx.fetch_add(job.batch_size, Ordering::Relaxed);
-        if start >= job.total_len { break; }
+        if start >= job.total_len {
+            break;
+        }
         let end = (start + job.batch_size).min(job.total_len);
         (job.trampoline)(job.data, worker, start..end);
     }
@@ -160,7 +195,9 @@ fn worker_loop(s: std::sync::Arc<Shared>, id: usize) {
         {
             let mut g = s.lock.lock().unwrap_or_else(|p| p.into_inner());
             loop {
-                if s.shutdown.load(Ordering::Acquire) { return; }
+                if s.shutdown.load(Ordering::Acquire) {
+                    return;
+                }
                 let e = s.job_epoch.load(Ordering::Acquire);
                 if e != seen_epoch {
                     seen_epoch = e;
@@ -170,7 +207,9 @@ fn worker_loop(s: std::sync::Arc<Shared>, id: usize) {
             }
             job_ptr = unsafe { *s.job.get() }.unwrap_or(std::ptr::null());
         }
-        if job_ptr.is_null() { continue; }
+        if job_ptr.is_null() {
+            continue;
+        }
         // SAFETY: caller keeps the job alive until remaining_workers reaches 0.
         let job = unsafe { &*job_ptr };
         run_job(job, id);
@@ -194,29 +233,45 @@ unsafe impl<T: Send> Sync for TempWriteBuffers<T> {}
 impl<T> TempWriteBuffers<T> {
     pub fn new(num_workers: usize) -> Self {
         TempWriteBuffers {
-            slots: (0..num_workers.max(1)).map(|_| UnsafeCell::new(AlignedSlot { items: Vec::new() })).collect(),
+            slots: (0..num_workers.max(1))
+                .map(|_| UnsafeCell::new(AlignedSlot { items: Vec::new() }))
+                .collect(),
         }
     }
-    pub fn num_slots(&self) -> usize { self.slots.len() }
+    pub fn num_slots(&self) -> usize {
+        self.slots.len()
+    }
     /// Lock-free and atomic-free: during a fan-out each worker only ever touches its own slot.
     /// `worker_id` must be < num_slots (debug-asserted; out-of-range ids are ignored in release).
     pub fn push_for_worker(&self, worker_id: usize, item: T) {
         debug_assert!(worker_id < self.slots.len(), "worker_id out of range");
-        if worker_id >= self.slots.len() { return; }
+        if worker_id >= self.slots.len() {
+            return;
+        }
         // SAFETY: exclusive per-worker access during the fan-out.
-        unsafe { (*self.slots[worker_id].get()).items.push(item); }
+        unsafe {
+            (*self.slots[worker_id].get()).items.push(item);
+        }
     }
     /// Drain all slots in deterministic worker order; Vec capacities are kept (no realloc next tick).
     pub fn flush(&mut self, mut apply: impl FnMut(T)) {
         for s in &mut self.slots {
-            for item in s.get_mut().items.drain(..) { apply(item); }
+            for item in s.get_mut().items.drain(..) {
+                apply(item);
+            }
         }
     }
     pub fn pending(&self) -> usize {
-        self.slots.iter().map(|s| unsafe { (*s.get()).items.len() }).sum()
+        self.slots
+            .iter()
+            .map(|s| unsafe { (*s.get()).items.len() })
+            .sum()
     }
     pub fn capacities(&self) -> Vec<usize> {
-        self.slots.iter().map(|s| unsafe { (*s.get()).items.capacity() }).collect()
+        self.slots
+            .iter()
+            .map(|s| unsafe { (*s.get()).items.capacity() })
+            .collect()
     }
 }
 
@@ -233,17 +288,31 @@ pub struct CommandBuffers {
 }
 
 impl CommandBuffers {
-    pub fn new(num_workers: usize) -> Self { CommandBuffers { inner: TempWriteBuffers::new(num_workers) } }
-    pub fn push_for_worker(&self, worker_id: usize, cmd: EcsCommand) { self.inner.push_for_worker(worker_id, cmd); }
+    pub fn new(num_workers: usize) -> Self {
+        CommandBuffers {
+            inner: TempWriteBuffers::new(num_workers),
+        }
+    }
+    pub fn push_for_worker(&self, worker_id: usize, cmd: EcsCommand) {
+        self.inner.push_for_worker(worker_id, cmd);
+    }
     /// Apply queued commands to the world in deterministic worker order.
     pub fn flush(&mut self, world: &mut World) {
         self.inner.flush(|cmd| match cmd {
-            EcsCommand::Despawn(e) => { world.despawn(e); }
-            EcsCommand::SetMorphTarget { entity, toggled } => {
-                if let Some(d) = world.buttons().dense_of(entity) { world.buttons_mut().toggled[d] = toggled & 1; }
+            EcsCommand::Despawn(e) => {
+                world.despawn(e);
             }
-            EcsCommand::SetParent { child, parent } => { let _ = world.set_parent(child, parent); }
-            EcsCommand::DetachParent(e) => { world.detach_parent(e); }
+            EcsCommand::SetMorphTarget { entity, toggled } => {
+                if let Some(d) = world.buttons().dense_of(entity) {
+                    world.buttons_mut().toggled[d] = toggled & 1;
+                }
+            }
+            EcsCommand::SetParent { child, parent } => {
+                let _ = world.set_parent(child, parent);
+            }
+            EcsCommand::DetachParent(e) => {
+                world.detach_parent(e);
+            }
         });
     }
 }
@@ -257,13 +326,16 @@ impl ComponentMask {
     pub const SPINNER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.spinner);
     pub const BUTTON: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.button);
     pub const USER_INPUT: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.user_input);
-    pub const CHARACTER_CONTROLLER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.character_controller);
-    pub const MESH_RENDERER: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.mesh_renderer);
+    pub const CHARACTER_CONTROLLER: ComponentMask =
+        ComponentMask::from_id(BuiltinIds::DEFAULT.character_controller);
+    pub const MESH_RENDERER: ComponentMask =
+        ComponentMask::from_id(BuiltinIds::DEFAULT.mesh_renderer);
     pub const RENDERABLE: ComponentMask = Self::MESH_RENDERER;
     pub const PARENTING: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.parenting);
     pub const UI: ComponentMask = BuiltinIds::DEFAULT.ui_mask();
     pub const PHYSICS: ComponentMask = BuiltinIds::DEFAULT.collider_mask();
-    pub const LOCOMOTION: ComponentMask = ComponentMask::from_id(BuiltinIds::DEFAULT.locomotion_controller);
+    pub const LOCOMOTION: ComponentMask =
+        ComponentMask::from_id(BuiltinIds::DEFAULT.locomotion_controller);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -274,7 +346,11 @@ pub struct SystemAccess {
 }
 impl SystemAccess {
     pub const fn new(reads: ComponentMask, writes: ComponentMask) -> Self {
-        SystemAccess { reads, writes, uses_temp_writes: false }
+        SystemAccess {
+            reads,
+            writes,
+            uses_temp_writes: false,
+        }
     }
     pub const fn with_temp_writes(mut self) -> Self {
         self.uses_temp_writes = true;
@@ -349,10 +425,19 @@ impl Scheduler {
             let mut seen = vec![false; n];
             while let Some(u) = stack.pop() {
                 for (v, was_seen) in seen.iter_mut().enumerate() {
-                    if !edge[u][v] { continue; }
-                    if skip_direct && u == from && v == to { continue; }
-                    if v == to { return true; }
-                    if !*was_seen { *was_seen = true; stack.push(v); }
+                    if !edge[u][v] {
+                        continue;
+                    }
+                    if skip_direct && u == from && v == to {
+                        continue;
+                    }
+                    if v == to {
+                        return true;
+                    }
+                    if !*was_seen {
+                        *was_seen = true;
+                        stack.push(v);
+                    }
                 }
             }
             false
@@ -389,7 +474,11 @@ impl Scheduler {
                 indeg[d] -= 1;
             }
         }
-        Ok(Scheduler { nodes, ids, exec_order: order })
+        Ok(Scheduler {
+            nodes,
+            ids,
+            exec_order: order,
+        })
     }
 
     /// The engine's default system graph keyed by `BuiltinIds::DEFAULT` `ComponentId`s.
@@ -403,20 +492,70 @@ impl Scheduler {
         let ui = b.ui_mask();
         let phys = b.collider_mask();
         Scheduler::build(vec![
-            (SystemId::InputIngest, "input_ingest", SystemAccess::new(ComponentMask::EMPTY, m(b.user_input))),
-            (SystemId::CharacterController, "character_controller", SystemAccess::new(m(b.user_input), m(b.character_controller) | m(b.user_input) | m(b.transform))),
-            (SystemId::Locomotion, "locomotion", SystemAccess::new(m(b.user_input) | phys | m(b.parenting), m(b.locomotion_controller) | m(b.user_input) | m(b.transform) | m(b.character_controller))),
-            (SystemId::Spinner, "spinner", SystemAccess::new(m(b.spinner), m(b.transform))),
-            (SystemId::ButtonRaycast, "button_raycast", SystemAccess::new(m(b.transform), m(b.button))),
-            (SystemId::ButtonMorph, "button_morph", SystemAccess::new(ComponentMask::EMPTY, m(b.button))),
-            (SystemId::UiLayout, "ui_layout", SystemAccess::new(m(b.parenting) | ui, ui | m(b.transform))),
-            (SystemId::TransformMatrix, "transform_matrix", SystemAccess::new(m(b.transform) | m(b.parenting), m(b.transform))),
-            (SystemId::FlushCommands, "flush_commands", SystemAccess::new(ComponentMask::EMPTY, ComponentMask::STRUCTURAL).with_temp_writes()),
-        ]).expect("engine DAG is acyclic")
+            (
+                SystemId::InputIngest,
+                "input_ingest",
+                SystemAccess::new(ComponentMask::EMPTY, m(b.user_input)),
+            ),
+            (
+                SystemId::CharacterController,
+                "character_controller",
+                SystemAccess::new(
+                    m(b.user_input),
+                    m(b.character_controller) | m(b.user_input) | m(b.transform),
+                ),
+            ),
+            (
+                SystemId::Locomotion,
+                "locomotion",
+                SystemAccess::new(
+                    m(b.user_input) | phys | m(b.parenting),
+                    m(b.locomotion_controller)
+                        | m(b.user_input)
+                        | m(b.transform)
+                        | m(b.character_controller),
+                ),
+            ),
+            (
+                SystemId::Spinner,
+                "spinner",
+                SystemAccess::new(m(b.spinner), m(b.transform)),
+            ),
+            (
+                SystemId::ButtonRaycast,
+                "button_raycast",
+                SystemAccess::new(m(b.transform), m(b.button)),
+            ),
+            (
+                SystemId::ButtonMorph,
+                "button_morph",
+                SystemAccess::new(ComponentMask::EMPTY, m(b.button)),
+            ),
+            (
+                SystemId::UiLayout,
+                "ui_layout",
+                SystemAccess::new(m(b.parenting) | ui, ui | m(b.transform)),
+            ),
+            (
+                SystemId::TransformMatrix,
+                "transform_matrix",
+                SystemAccess::new(m(b.transform) | m(b.parenting), m(b.transform)),
+            ),
+            (
+                SystemId::FlushCommands,
+                "flush_commands",
+                SystemAccess::new(ComponentMask::EMPTY, ComponentMask::STRUCTURAL)
+                    .with_temp_writes(),
+            ),
+        ])
+        .expect("engine DAG is acyclic")
     }
 
     pub fn order_names(&self) -> Vec<&'static str> {
-        self.exec_order.iter().map(|&i| self.nodes[i].name).collect()
+        self.exec_order
+            .iter()
+            .map(|&i| self.nodes[i].name)
+            .collect()
     }
 
     /// Single-fan-out execution: nodes run one at a time in topological order, each fanned out on the pool.
@@ -449,12 +588,16 @@ impl Scheduler {
                 }
                 SystemId::Locomotion => locomotion_system(ctx.dt, world),
                 SystemId::Spinner => {
-                    let (sp, tr) = world.registry.split_2_mut::<SpinnerStore, TransformStore>(b.spinner, b.transform);
+                    let (sp, tr) = world
+                        .registry
+                        .split_2_mut::<SpinnerStore, TransformStore>(b.spinner, b.transform);
                     spinner_system(ctx.dt, pool, sp, tr);
                 }
                 SystemId::ButtonRaycast => {
                     if !ctx.rays.is_empty() {
-                        let (bt, tr) = world.registry.split_2_mut::<ButtonStore, TransformStore>(b.button, b.transform);
+                        let (bt, tr) = world
+                            .registry
+                            .split_2_mut::<ButtonStore, TransformStore>(b.button, b.transform);
                         ctx.button_hits += button_raycast_system(ctx.rays, bt, tr);
                     }
                 }
@@ -475,7 +618,9 @@ impl Scheduler {
                     ui_layout_system(pool, tr, par, canv, rects, scrolls);
                 }
                 SystemId::TransformMatrix => {
-                    let (tr, par) = world.registry.split_2_mut::<TransformStore, ParentingStore>(b.transform, b.parenting);
+                    let (tr, par) = world
+                        .registry
+                        .split_2_mut::<TransformStore, ParentingStore>(b.transform, b.parenting);
                     transform_matrix_system(pool, tr, par);
                 }
                 SystemId::FlushCommands => ctx.commands.flush(world),
@@ -520,14 +665,18 @@ mod tests {
 
         let small_sum = AtomicUsize::new(0);
         pool.parallel_for_batches(100, BATCH_SIZE, &|_wid, range| {
-            for i in range { small_sum.fetch_add(i, Ordering::Relaxed); }
+            for i in range {
+                small_sum.fetch_add(i, Ordering::Relaxed);
+            }
         });
         assert_eq!(small_sum.load(Ordering::Relaxed), 4950);
 
         let large_sum = AtomicUsize::new(0);
         let n = PARALLEL_THRESHOLD * 3;
         pool.parallel_for_batches(n, BATCH_SIZE, &|_wid, range| {
-            for i in range { large_sum.fetch_add(i, Ordering::Relaxed); }
+            for i in range {
+                large_sum.fetch_add(i, Ordering::Relaxed);
+            }
         });
         assert_eq!(large_sum.load(Ordering::Relaxed), n * (n - 1) / 2);
 

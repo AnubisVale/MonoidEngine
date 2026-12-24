@@ -178,7 +178,9 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
             index: idx,
             generation: world.entities.generations[idx as usize],
         };
-        let Some(td) = world.transforms().dense_of(e) else { continue };
+        let Some(td) = world.transforms().dense_of(e) else {
+            continue;
+        };
 
         let (mut axes, jump_pressed, sprint, vertical, cycle_mode) =
             if let Some(id) = world.inputs().dense_of(e) {
@@ -223,7 +225,11 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
         let gravity = Vec3::from(world.locomotions().gravity[i]);
         let gravity_scale = world.locomotions().gravity_scale[i];
         let up = (-gravity).normalize_or(Vec3::Y);
-        let sprint_mul = if sprint { world.locomotions().sprint_multiplier[i].max(0.1) } else { 1.0 };
+        let sprint_mul = if sprint {
+            world.locomotions().sprint_multiplier[i].max(0.1)
+        } else {
+            1.0
+        };
 
         let look_fwd = rot * Vec3::NEG_Z;
         let look_right = rot * Vec3::X;
@@ -245,14 +251,26 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
 
                 // Coyote time & jump buffer timers.
                 if was_grounded {
-                    { let ct = world.locomotions().coyote_time[i].max(0.0); world.locomotions_mut().coyote_timer[i] = ct; }
+                    {
+                        let ct = world.locomotions().coyote_time[i].max(0.0);
+                        world.locomotions_mut().coyote_timer[i] = ct;
+                    }
                 } else {
-                    { let ct = (world.locomotions().coyote_timer[i] - dt).max(0.0); world.locomotions_mut().coyote_timer[i] = ct; }
+                    {
+                        let ct = (world.locomotions().coyote_timer[i] - dt).max(0.0);
+                        world.locomotions_mut().coyote_timer[i] = ct;
+                    }
                 }
                 if jump_pressed {
-                    { let jb = world.locomotions().jump_buffer_time[i].max(0.0); world.locomotions_mut().jump_buffer_timer[i] = jb; }
+                    {
+                        let jb = world.locomotions().jump_buffer_time[i].max(0.0);
+                        world.locomotions_mut().jump_buffer_timer[i] = jb;
+                    }
                 } else {
-                    { let jb = (world.locomotions().jump_buffer_timer[i] - dt).max(0.0); world.locomotions_mut().jump_buffer_timer[i] = jb; }
+                    {
+                        let jb = (world.locomotions().jump_buffer_timer[i] - dt).max(0.0);
+                        world.locomotions_mut().jump_buffer_timer[i] = jb;
+                    }
                 }
 
                 let v_up_scalar = vel.dot(up);
@@ -308,7 +326,11 @@ pub fn locomotion_system(dt: f32, world: &mut World) {
                     dt,
                     up,
                     world.locomotions().max_slope_deg[i],
-                    if just_jumped { 0.0 } else { world.locomotions().step_height[i] },
+                    if just_jumped {
+                        0.0
+                    } else {
+                        world.locomotions().step_height[i]
+                    },
                     was_grounded && !just_jumped,
                     layer_mask,
                     &entries,
@@ -447,15 +469,41 @@ mod tests {
     fn world_with_floor_and_player() -> World {
         let mut w = World::default();
         let floor = w.spawn();
-        w.insert_transform(floor, Transform { pos: Vec3A::new(0.0, -0.5, 0.0), ..Default::default() });
-        w.insert_box_collider(floor, BoxCollider { half_extents: [10.0, 0.5, 10.0], ..Default::default() });
+        w.insert_transform(
+            floor,
+            Transform {
+                pos: Vec3A::new(0.0, -0.5, 0.0),
+                ..Default::default()
+            },
+        );
+        w.insert_box_collider(
+            floor,
+            BoxCollider {
+                half_extents: [10.0, 0.5, 10.0],
+                ..Default::default()
+            },
+        );
 
         let player = w.spawn();
-        w.insert_transform(player, Transform { pos: Vec3A::new(0.0, 1.05, 0.0), ..Default::default() });
+        w.insert_transform(
+            player,
+            Transform {
+                pos: Vec3A::new(0.0, 1.05, 0.0),
+                ..Default::default()
+            },
+        );
         w.insert_user_input(player);
         w.insert_controller(player, CharacterController::default());
         w.insert_locomotion(player, LocomotionController::default());
-        w.insert_capsule_collider(player, CapsuleCollider { center: [0.0, -0.55, 0.0], radius: 0.3, half_height: 0.45, ..Default::default() });
+        w.insert_capsule_collider(
+            player,
+            CapsuleCollider {
+                center: [0.0, -0.55, 0.0],
+                radius: 0.3,
+                half_height: 0.45,
+                ..Default::default()
+            },
+        );
         w.player = player;
         w
     }

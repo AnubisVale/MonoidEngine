@@ -2,12 +2,16 @@
 //! PbrMaterial (per renderable), DirectionalLight, Skybox (procedural studio environment + IBL),
 //! and Camera. Sparse-set SoA, same pattern as the other stores.
 
-use glam::{Quat, Vec3};
 use crate::ecs::{FieldKind, FieldMeta, FieldValue};
+use glam::{Quat, Vec3};
 
 #[inline]
 pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 pub fn hsv_to_linear_rgb(h: f32, sat: f32, v: f32) -> [f32; 3] {
@@ -16,41 +20,45 @@ pub fn hsv_to_linear_rgb(h: f32, sat: f32, v: f32) -> [f32; 3] {
     let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
     let m = v - c;
     let (r, g, b) = match (h / 60.0) as i32 {
-        0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x),
-        3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x),
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
     };
     [r + m, g + m, b + m].map(srgb_to_linear)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PbrMaterial {
-    pub base_color: [f32; 3],       // linear RGB
-    pub hue: f32,                   // degrees (drives base_color when edited via slider / inspector)
-    pub metallic: f32,              // [0, 1]
-    pub roughness: f32,             // [0.04, 1]
-    pub ior: f32,                   // [1.0, 2.5]
+    pub base_color: [f32; 3], // linear RGB
+    pub hue: f32,             // degrees (drives base_color when edited via slider / inspector)
+    pub metallic: f32,        // [0, 1]
+    pub roughness: f32,       // [0.04, 1]
+    pub ior: f32,             // [1.0, 2.5]
     // KHR_materials_specular
-    pub specular_weight: f32,       // [0, 2]
-    pub specular_tint: [f32; 3],    // [0, 1] linear
+    pub specular_weight: f32,    // [0, 2]
+    pub specular_tint: [f32; 3], // [0, 1] linear
     // Anisotropy (Burley 2012 / Heitz 2014)
-    pub anisotropy: f32,            // [-1, 1]
-    pub anisotropy_rotation: f32,   // [0, 360] degrees
+    pub anisotropy: f32,          // [-1, 1]
+    pub anisotropy_rotation: f32, // [0, 360] degrees
     // Clearcoat layer
-    pub clearcoat: f32,             // [0, 1]
-    pub clearcoat_roughness: f32,   // [0.04, 1]
-    pub clearcoat_ior: f32,         // [1.0, 2.5]
+    pub clearcoat: f32,           // [0, 1]
+    pub clearcoat_roughness: f32, // [0.04, 1]
+    pub clearcoat_ior: f32,       // [1.0, 2.5]
     // Microfiber sheen (Estevez & Kulla 2017)
-    pub sheen_color: [f32; 3],      // [0, 1] linear
-    pub sheen_roughness: f32,       // [0.04, 1]
+    pub sheen_color: [f32; 3], // [0, 1] linear
+    pub sheen_roughness: f32,  // [0.04, 1]
     // Thin-film iridescence (Belcour & Barla 2017)
-    pub iridescence: f32,           // [0, 1]
-    pub iridescence_ior: f32,       // [1.0, 2.5]
+    pub iridescence: f32,              // [0, 1]
+    pub iridescence_ior: f32,          // [1.0, 2.5]
     pub iridescence_thickness_nm: f32, // [100, 1200] nm
     // Subsurface wrap + back-scattering
     pub subsurface: f32,            // [0, 1]
     pub subsurface_color: [f32; 3], // [0, 1] linear
     // Physical HDR emission
-    pub emissive: [f32; 3],         // >= 0
+    pub emissive: [f32; 3], // >= 0
 }
 impl Default for PbrMaterial {
     fn default() -> Self {
@@ -84,24 +92,65 @@ impl PbrMaterial {
         self.base_color = hsv_to_linear_rgb(self.hue, 0.75, 0.95);
     }
     pub fn chrome() -> Self {
-        PbrMaterial { base_color: [0.92, 0.94, 0.97].map(srgb_to_linear), hue: 210.0, metallic: 1.0, roughness: 0.06, ..Default::default() }
+        PbrMaterial {
+            base_color: [0.92, 0.94, 0.97].map(srgb_to_linear),
+            hue: 210.0,
+            metallic: 1.0,
+            roughness: 0.06,
+            ..Default::default()
+        }
     }
     pub fn gold() -> Self {
-        PbrMaterial { base_color: [1.0, 0.766, 0.336].map(srgb_to_linear), hue: 45.0, metallic: 1.0, roughness: 0.18, ..Default::default() }
+        PbrMaterial {
+            base_color: [1.0, 0.766, 0.336].map(srgb_to_linear),
+            hue: 45.0,
+            metallic: 1.0,
+            roughness: 0.18,
+            ..Default::default()
+        }
     }
     pub fn matte() -> Self {
-        PbrMaterial { base_color: hsv_to_linear_rgb(195.0, 0.65, 0.85), hue: 195.0, metallic: 0.0, roughness: 0.78, ..Default::default() }
+        PbrMaterial {
+            base_color: hsv_to_linear_rgb(195.0, 0.65, 0.85),
+            hue: 195.0,
+            metallic: 0.0,
+            roughness: 0.78,
+            ..Default::default()
+        }
     }
 }
 
 pub const MAT_FIELDS: [&str; 30] = [
-    "base_r", "base_g", "base_b", "base_hue", "metallic", "roughness",
-    "clearcoat", "cc_rough", "ior", "emit_r", "emit_g", "emit_b",
-    "cc_ior", "spec_wt", "spec_r", "spec_g", "spec_b",
-    "aniso", "aniso_rot",
-    "sheen_r", "sheen_g", "sheen_b", "sheen_rgh",
-    "irid", "irid_ior", "irid_nm",
-    "sss", "sss_r", "sss_g", "sss_b",
+    "base_r",
+    "base_g",
+    "base_b",
+    "base_hue",
+    "metallic",
+    "roughness",
+    "clearcoat",
+    "cc_rough",
+    "ior",
+    "emit_r",
+    "emit_g",
+    "emit_b",
+    "cc_ior",
+    "spec_wt",
+    "spec_r",
+    "spec_g",
+    "spec_b",
+    "aniso",
+    "aniso_rot",
+    "sheen_r",
+    "sheen_g",
+    "sheen_b",
+    "sheen_rgh",
+    "irid",
+    "irid_ior",
+    "irid_nm",
+    "sss",
+    "sss_r",
+    "sss_g",
+    "sss_b",
 ];
 
 const MAT_SCHEMA: &[FieldMeta] = &[
@@ -229,20 +278,30 @@ pub struct DirectionalLight {
     pub intensity: f32,
 }
 impl Default for DirectionalLight {
-    fn default() -> Self { DirectionalLight { color: [1.0; 3], intensity: 1.0 } }
+    fn default() -> Self {
+        DirectionalLight {
+            color: [1.0; 3],
+            intensity: 1.0,
+        }
+    }
 }
 
 /// Rotation whose local +Z axis points along dir (direction to the light).
 pub fn rotation_facing(dir: Vec3) -> Quat {
     let d = dir.normalize_or_zero();
-    if d.length_squared() < 0.5 { return Quat::IDENTITY; }
+    if d.length_squared() < 0.5 {
+        return Quat::IDENTITY;
+    }
     Quat::from_rotation_arc(Vec3::Z, d)
 }
 
 /// Azimuth (deg) / elevation (deg) of a direction-to-light vector.
 pub fn dir_to_az_el(d: Vec3) -> (f32, f32) {
     let d = d.normalize_or_zero();
-    (d.x.atan2(d.z).to_degrees().rem_euclid(360.0), d.y.clamp(-1.0, 1.0).asin().to_degrees())
+    (
+        d.x.atan2(d.z).to_degrees().rem_euclid(360.0),
+        d.y.clamp(-1.0, 1.0).asin().to_degrees(),
+    )
 }
 pub fn az_el_to_dir(az_deg: f32, el_deg: f32) -> Vec3 {
     let (az, el) = (az_deg.to_radians(), el_deg.to_radians());
@@ -281,8 +340,8 @@ pub struct Skybox {
     pub strip_intensity: f32,
     pub floor_bounce: [f32; 3],
     pub floor_bounce_intensity: f32,
-    pub intensity: f32,      // background sky brightness multiplier
-    pub ibl_intensity: f32,  // environment lighting scale for PBR
+    pub intensity: f32,       // background sky brightness multiplier
+    pub ibl_intensity: f32,   // environment lighting scale for PBR
     pub floor_darkening: f32, // 0 = none, 1 = full (background only)
 }
 impl Default for Skybox {
@@ -313,31 +372,89 @@ impl Default for Skybox {
 }
 
 pub const SKY_FIELDS: [&str; 40] = [
-    "enabled", "zenith.r", "zenith.g", "zenith.b", "horiz.r", "horiz.g", "horiz.b", "ground.r", "ground.g", "ground.b",
-    "nadir.r", "nadir.g", "nadir.b", "band.r", "band.g", "band.b", "top.r", "top.g", "top.b", "top_int",
-    "key.r", "key.g", "key.b", "key_int", "key_sharp", "rim.r", "rim.g", "rim.b", "rim_int",
-    "strip.r", "strip.g", "strip.b", "strip_int", "floor.r", "floor.g", "floor.b", "floor_int",
-    "sky_int", "ibl_int", "floor_dark",
+    "enabled",
+    "zenith.r",
+    "zenith.g",
+    "zenith.b",
+    "horiz.r",
+    "horiz.g",
+    "horiz.b",
+    "ground.r",
+    "ground.g",
+    "ground.b",
+    "nadir.r",
+    "nadir.g",
+    "nadir.b",
+    "band.r",
+    "band.g",
+    "band.b",
+    "top.r",
+    "top.g",
+    "top.b",
+    "top_int",
+    "key.r",
+    "key.g",
+    "key.b",
+    "key_int",
+    "key_sharp",
+    "rim.r",
+    "rim.g",
+    "rim.b",
+    "rim_int",
+    "strip.r",
+    "strip.g",
+    "strip.b",
+    "strip_int",
+    "floor.r",
+    "floor.g",
+    "floor.b",
+    "floor_int",
+    "sky_int",
+    "ibl_int",
+    "floor_dark",
 ];
 
 const SKY_SCHEMA: &[FieldMeta] = &[
     FieldMeta::boolean("enabled"),
-    FieldMeta::float("zenith.r", 0.0, 100.0), FieldMeta::float("zenith.g", 0.0, 100.0), FieldMeta::float("zenith.b", 0.0, 100.0),
-    FieldMeta::float("horiz.r", 0.0, 100.0), FieldMeta::float("horiz.g", 0.0, 100.0), FieldMeta::float("horiz.b", 0.0, 100.0),
-    FieldMeta::float("ground.r", 0.0, 100.0), FieldMeta::float("ground.g", 0.0, 100.0), FieldMeta::float("ground.b", 0.0, 100.0),
-    FieldMeta::float("nadir.r", 0.0, 100.0), FieldMeta::float("nadir.g", 0.0, 100.0), FieldMeta::float("nadir.b", 0.0, 100.0),
-    FieldMeta::float("band.r", 0.0, 100.0), FieldMeta::float("band.g", 0.0, 100.0), FieldMeta::float("band.b", 0.0, 100.0),
-    FieldMeta::float("top.r", 0.0, 100.0), FieldMeta::float("top.g", 0.0, 100.0), FieldMeta::float("top.b", 0.0, 100.0),
+    FieldMeta::float("zenith.r", 0.0, 100.0),
+    FieldMeta::float("zenith.g", 0.0, 100.0),
+    FieldMeta::float("zenith.b", 0.0, 100.0),
+    FieldMeta::float("horiz.r", 0.0, 100.0),
+    FieldMeta::float("horiz.g", 0.0, 100.0),
+    FieldMeta::float("horiz.b", 0.0, 100.0),
+    FieldMeta::float("ground.r", 0.0, 100.0),
+    FieldMeta::float("ground.g", 0.0, 100.0),
+    FieldMeta::float("ground.b", 0.0, 100.0),
+    FieldMeta::float("nadir.r", 0.0, 100.0),
+    FieldMeta::float("nadir.g", 0.0, 100.0),
+    FieldMeta::float("nadir.b", 0.0, 100.0),
+    FieldMeta::float("band.r", 0.0, 100.0),
+    FieldMeta::float("band.g", 0.0, 100.0),
+    FieldMeta::float("band.b", 0.0, 100.0),
+    FieldMeta::float("top.r", 0.0, 100.0),
+    FieldMeta::float("top.g", 0.0, 100.0),
+    FieldMeta::float("top.b", 0.0, 100.0),
     FieldMeta::float("top_int", 0.0, 100.0),
-    FieldMeta::float("key.r", 0.0, 100.0), FieldMeta::float("key.g", 0.0, 100.0), FieldMeta::float("key.b", 0.0, 100.0),
-    FieldMeta::float("key_int", 0.0, 100.0), FieldMeta::float("key_sharp", 0.01, 3.0),
-    FieldMeta::float("rim.r", 0.0, 100.0), FieldMeta::float("rim.g", 0.0, 100.0), FieldMeta::float("rim.b", 0.0, 100.0),
+    FieldMeta::float("key.r", 0.0, 100.0),
+    FieldMeta::float("key.g", 0.0, 100.0),
+    FieldMeta::float("key.b", 0.0, 100.0),
+    FieldMeta::float("key_int", 0.0, 100.0),
+    FieldMeta::float("key_sharp", 0.01, 3.0),
+    FieldMeta::float("rim.r", 0.0, 100.0),
+    FieldMeta::float("rim.g", 0.0, 100.0),
+    FieldMeta::float("rim.b", 0.0, 100.0),
     FieldMeta::float("rim_int", 0.0, 100.0),
-    FieldMeta::float("strip.r", 0.0, 100.0), FieldMeta::float("strip.g", 0.0, 100.0), FieldMeta::float("strip.b", 0.0, 100.0),
+    FieldMeta::float("strip.r", 0.0, 100.0),
+    FieldMeta::float("strip.g", 0.0, 100.0),
+    FieldMeta::float("strip.b", 0.0, 100.0),
     FieldMeta::float("strip_int", 0.0, 100.0),
-    FieldMeta::float("floor.r", 0.0, 100.0), FieldMeta::float("floor.g", 0.0, 100.0), FieldMeta::float("floor.b", 0.0, 100.0),
+    FieldMeta::float("floor.r", 0.0, 100.0),
+    FieldMeta::float("floor.g", 0.0, 100.0),
+    FieldMeta::float("floor.b", 0.0, 100.0),
     FieldMeta::float("floor_int", 0.0, 100.0),
-    FieldMeta::float("sky_int", 0.0, 100.0), FieldMeta::float("ibl_int", 0.0, 100.0), FieldMeta::float("floor_dark", 0.0, 1.0),
+    FieldMeta::float("sky_int", 0.0, 100.0),
+    FieldMeta::float("ibl_int", 0.0, 100.0),
+    FieldMeta::float("floor_dark", 0.0, 1.0),
 ];
 
 fn sky_read(s: &SkyboxStore, d: usize, i: u8) -> Option<FieldValue> {
@@ -347,11 +464,24 @@ fn sky_read(s: &SkyboxStore, d: usize, i: u8) -> Option<FieldValue> {
     }
     let c3 = |c: [f32; 3], base: u8| c[(i - base) as usize];
     Some(FieldValue::Float(match i {
-        1..=3 => c3(k.zenith, 1), 4..=6 => c3(k.horizon, 4), 7..=9 => c3(k.ground, 7), 10..=12 => c3(k.nadir, 10),
-        13..=15 => c3(k.horizon_band, 13), 16..=18 => c3(k.top_softbox, 16), 19 => k.top_intensity,
-        20..=22 => c3(k.key_softbox, 20), 23 => k.key_intensity, 24 => k.key_sharpness,
-        25..=27 => c3(k.rim_softbox, 25), 28 => k.rim_intensity, 29..=31 => c3(k.strip, 29), 32 => k.strip_intensity,
-        33..=35 => c3(k.floor_bounce, 33), 36 => k.floor_bounce_intensity, 37 => k.intensity, 38 => k.ibl_intensity,
+        1..=3 => c3(k.zenith, 1),
+        4..=6 => c3(k.horizon, 4),
+        7..=9 => c3(k.ground, 7),
+        10..=12 => c3(k.nadir, 10),
+        13..=15 => c3(k.horizon_band, 13),
+        16..=18 => c3(k.top_softbox, 16),
+        19 => k.top_intensity,
+        20..=22 => c3(k.key_softbox, 20),
+        23 => k.key_intensity,
+        24 => k.key_sharpness,
+        25..=27 => c3(k.rim_softbox, 25),
+        28 => k.rim_intensity,
+        29..=31 => c3(k.strip, 29),
+        32 => k.strip_intensity,
+        33..=35 => c3(k.floor_bounce, 33),
+        36 => k.floor_bounce_intensity,
+        37 => k.intensity,
+        38 => k.ibl_intensity,
         39 => k.floor_darkening,
         _ => return None,
     }))
@@ -367,20 +497,35 @@ fn sky_write(s: &mut SkyboxStore, d: usize, i: u8, val: FieldValue) -> bool {
     let col = v.max(0.0);
     let nn = v.max(0.0);
     match i {
-        1..=3 => k.zenith[(i - 1) as usize] = col, 4..=6 => k.horizon[(i - 4) as usize] = col,
-        7..=9 => k.ground[(i - 7) as usize] = col, 10..=12 => k.nadir[(i - 10) as usize] = col,
-        13..=15 => k.horizon_band[(i - 13) as usize] = col, 16..=18 => k.top_softbox[(i - 16) as usize] = col,
-        19 => k.top_intensity = nn, 20..=22 => k.key_softbox[(i - 20) as usize] = col, 23 => k.key_intensity = nn,
-        24 => k.key_sharpness = v.clamp(0.01, 3.0), 25..=27 => k.rim_softbox[(i - 25) as usize] = col, 28 => k.rim_intensity = nn,
-        29..=31 => k.strip[(i - 29) as usize] = col, 32 => k.strip_intensity = nn,
-        33..=35 => k.floor_bounce[(i - 33) as usize] = col, 36 => k.floor_bounce_intensity = nn,
-        37 => k.intensity = nn, 38 => k.ibl_intensity = nn, 39 => k.floor_darkening = v.clamp(0.0, 1.0),
+        1..=3 => k.zenith[(i - 1) as usize] = col,
+        4..=6 => k.horizon[(i - 4) as usize] = col,
+        7..=9 => k.ground[(i - 7) as usize] = col,
+        10..=12 => k.nadir[(i - 10) as usize] = col,
+        13..=15 => k.horizon_band[(i - 13) as usize] = col,
+        16..=18 => k.top_softbox[(i - 16) as usize] = col,
+        19 => k.top_intensity = nn,
+        20..=22 => k.key_softbox[(i - 20) as usize] = col,
+        23 => k.key_intensity = nn,
+        24 => k.key_sharpness = v.clamp(0.01, 3.0),
+        25..=27 => k.rim_softbox[(i - 25) as usize] = col,
+        28 => k.rim_intensity = nn,
+        29..=31 => k.strip[(i - 29) as usize] = col,
+        32 => k.strip_intensity = nn,
+        33..=35 => k.floor_bounce[(i - 33) as usize] = col,
+        36 => k.floor_bounce_intensity = nn,
+        37 => k.intensity = nn,
+        38 => k.ibl_intensity = nn,
+        39 => k.floor_darkening = v.clamp(0.0, 1.0),
         _ => return false,
     }
     true
 }
 
-crate::define_packed_store!(SkyboxStore, Skybox, reflect_table("Skybox", SKY_SCHEMA, sky_read, sky_write));
+crate::define_packed_store!(
+    SkyboxStore,
+    Skybox,
+    reflect_table("Skybox", SKY_SCHEMA, sky_read, sky_write)
+);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -401,7 +546,15 @@ pub const DEFAULT_FOV_Y_DEG: f32 = 90.0;
 pub const DEFAULT_EYE_HEIGHT: f32 = 1.30;
 
 impl Default for Camera {
-    fn default() -> Self { Camera { fov_y_deg: DEFAULT_FOV_Y_DEG, near: 0.05, far: 300.0, exposure: 1.0, eye_height: DEFAULT_EYE_HEIGHT } }
+    fn default() -> Self {
+        Camera {
+            fov_y_deg: DEFAULT_FOV_Y_DEG,
+            near: 0.05,
+            far: 300.0,
+            exposure: 1.0,
+            eye_height: DEFAULT_EYE_HEIGHT,
+        }
+    }
 }
 
 /// World-space eye position for a first-person body whose Transform origin is the eye anchor
@@ -412,9 +565,17 @@ impl Default for Camera {
 /// yaw turns the view around the vertical axis through the feet and pitch only tilts the
 /// view direction: the camera never translates horizontally while looking around.
 #[inline]
-pub fn camera_eye_from_feet_pivot(body_pos: glam::Vec3, look_rot: glam::Quat, eye_height: f32) -> glam::Vec3 {
+pub fn camera_eye_from_feet_pivot(
+    body_pos: glam::Vec3,
+    look_rot: glam::Quat,
+    eye_height: f32,
+) -> glam::Vec3 {
     let _ = look_rot; // look rotation intentionally does not move the eye
-    let h = if eye_height.is_finite() { eye_height.clamp(0.1, 5.0) } else { DEFAULT_EYE_HEIGHT };
+    let h = if eye_height.is_finite() {
+        eye_height.clamp(0.1, 5.0)
+    } else {
+        DEFAULT_EYE_HEIGHT
+    };
     // Feet stay fixed relative to the capsule; the eye sits eye_height above the feet.
     let feet = body_pos - glam::Vec3::Y * DEFAULT_EYE_HEIGHT;
     feet + glam::Vec3::Y * h
@@ -445,7 +606,13 @@ pub struct LightSnapshot {
     pub color: [f32; 3],
 }
 impl Default for LightSnapshot {
-    fn default() -> Self { LightSnapshot { dir_to_light: [0.0, 1.0, 0.0], intensity: 0.0, color: [1.0; 3] } }
+    fn default() -> Self {
+        LightSnapshot {
+            dir_to_light: [0.0, 1.0, 0.0],
+            intensity: 0.0,
+            color: [1.0; 3],
+        }
+    }
 }
 
 /// Characteristic uniform player/camera scale derived from Transform.scale,
@@ -453,11 +620,27 @@ impl Default for LightSnapshot {
 /// remain well-conditioned from 0.001x micro scale to 1000x giant scale.
 #[inline]
 pub fn player_scale_from_transform(scale: Vec3) -> f32 {
-    let sx = if scale.x.is_finite() { scale.x.abs() } else { 1.0 };
-    let sy = if scale.y.is_finite() { scale.y.abs() } else { 1.0 };
-    let sz = if scale.z.is_finite() { scale.z.abs() } else { 1.0 };
+    let sx = if scale.x.is_finite() {
+        scale.x.abs()
+    } else {
+        1.0
+    };
+    let sy = if scale.y.is_finite() {
+        scale.y.abs()
+    } else {
+        1.0
+    };
+    let sz = if scale.z.is_finite() {
+        scale.z.abs()
+    } else {
+        1.0
+    };
     let avg = (sx + sy + sz) / 3.0;
-    if avg <= 0.0 || !avg.is_finite() { 1.0 } else { avg.clamp(1e-3, 1e3) }
+    if avg <= 0.0 || !avg.is_finite() {
+        1.0
+    } else {
+        avg.clamp(1e-3, 1e3)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -473,28 +656,55 @@ pub struct CameraSnapshot {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct MaterialGpu {
-    pub base_color: [f32; 4],  // rgb linear albedo, w = metallic
-    pub params: [f32; 4],      // x = roughness, y = clearcoat, z = clearcoat_roughness, w = ior
-    pub emissive: [f32; 4],    // rgb HDR emission, w = clearcoat_ior
-    pub specular: [f32; 4],    // rgb specular_tint, w = specular_weight
-    pub aniso_irid: [f32; 4],  // x = anisotropy, y = anisotropy_rotation (rad), z = iridescence, w = iridescence_ior
-    pub sheen: [f32; 4],       // rgb sheen_color, w = sheen_roughness
-    pub subsurface: [f32; 4],  // rgb subsurface_color, w = subsurface
-    pub extra: [f32; 4],       // x = iridescence_thickness_nm, yzw = reserved
+    pub base_color: [f32; 4], // rgb linear albedo, w = metallic
+    pub params: [f32; 4],     // x = roughness, y = clearcoat, z = clearcoat_roughness, w = ior
+    pub emissive: [f32; 4],   // rgb HDR emission, w = clearcoat_ior
+    pub specular: [f32; 4],   // rgb specular_tint, w = specular_weight
+    pub aniso_irid: [f32; 4], // x = anisotropy, y = anisotropy_rotation (rad), z = iridescence, w = iridescence_ior
+    pub sheen: [f32; 4],      // rgb sheen_color, w = sheen_roughness
+    pub subsurface: [f32; 4], // rgb subsurface_color, w = subsurface
+    pub extra: [f32; 4],      // x = iridescence_thickness_nm, yzw = reserved
 }
 impl Default for MaterialGpu {
-    fn default() -> Self { Self::from(&PbrMaterial::default()) }
+    fn default() -> Self {
+        Self::from(&PbrMaterial::default())
+    }
 }
 impl From<&PbrMaterial> for MaterialGpu {
     fn from(m: &PbrMaterial) -> Self {
         MaterialGpu {
-            base_color: [m.base_color[0], m.base_color[1], m.base_color[2], m.metallic],
+            base_color: [
+                m.base_color[0],
+                m.base_color[1],
+                m.base_color[2],
+                m.metallic,
+            ],
             params: [m.roughness, m.clearcoat, m.clearcoat_roughness, m.ior],
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], m.clearcoat_ior],
-            specular: [m.specular_tint[0], m.specular_tint[1], m.specular_tint[2], m.specular_weight],
-            aniso_irid: [m.anisotropy, m.anisotropy_rotation.to_radians(), m.iridescence, m.iridescence_ior],
-            sheen: [m.sheen_color[0], m.sheen_color[1], m.sheen_color[2], m.sheen_roughness],
-            subsurface: [m.subsurface_color[0], m.subsurface_color[1], m.subsurface_color[2], m.subsurface],
+            specular: [
+                m.specular_tint[0],
+                m.specular_tint[1],
+                m.specular_tint[2],
+                m.specular_weight,
+            ],
+            aniso_irid: [
+                m.anisotropy,
+                m.anisotropy_rotation.to_radians(),
+                m.iridescence,
+                m.iridescence_ior,
+            ],
+            sheen: [
+                m.sheen_color[0],
+                m.sheen_color[1],
+                m.sheen_color[2],
+                m.sheen_roughness,
+            ],
+            subsurface: [
+                m.subsurface_color[0],
+                m.subsurface_color[1],
+                m.subsurface_color[2],
+                m.subsurface,
+            ],
             extra: [m.iridescence_thickness_nm, 0.0, 0.0, 0.0],
         }
     }
@@ -504,18 +714,27 @@ impl From<&PbrMaterial> for MaterialGpu {
 pub fn linear_rgb_to_hue(c: [f32; 3]) -> f32 {
     let s = c.map(|v| {
         let v = v.clamp(0.0, 1.0);
-        if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+        if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
     });
     let max = s[0].max(s[1]).max(s[2]);
     let min = s[0].min(s[1]).min(s[2]);
     let d = max - min;
-    if d < 1e-6 { return 0.0; }
-    let h = if max == s[0] { 60.0 * (((s[1] - s[2]) / d) % 6.0) }
-        else if max == s[1] { 60.0 * ((s[2] - s[0]) / d + 2.0) }
-        else { 60.0 * ((s[0] - s[1]) / d + 4.0) };
+    if d < 1e-6 {
+        return 0.0;
+    }
+    let h = if max == s[0] {
+        60.0 * (((s[1] - s[2]) / d) % 6.0)
+    } else if max == s[1] {
+        60.0 * ((s[2] - s[0]) / d + 2.0)
+    } else {
+        60.0 * ((s[0] - s[1]) / d + 4.0)
+    };
     (h + 360.0) % 360.0
 }
-
 
 // ------------------------------------------------------------------ GlobalIllumination (v11)
 
@@ -584,11 +803,26 @@ impl Default for GlobalIllumination {
 }
 
 pub const GI_FIELDS: [&str; 20] = [
-    "enabled", "vox_diff", "vox_spec", "vox_bounce", "vox_extent",
-    "gtao_int", "gtao_rad", "bent_nrm",
-    "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
-    "gtgi_int", "gtgi_thick", "scale_aware", "gi_scale",
-    "contact_str", "contact_len", "contact_thick",
+    "enabled",
+    "vox_diff",
+    "vox_spec",
+    "vox_bounce",
+    "vox_extent",
+    "gtao_int",
+    "gtao_rad",
+    "bent_nrm",
+    "ssr_int",
+    "ssr_max_r",
+    "ssr_thick",
+    "ssr_fade",
+    "spec_occ",
+    "gtgi_int",
+    "gtgi_thick",
+    "scale_aware",
+    "gi_scale",
+    "contact_str",
+    "contact_len",
+    "contact_thick",
 ];
 
 crate::define_packed_store!(GlobalIlluminationStore, GlobalIllumination, reflect("GlobalIllumination") {
@@ -677,12 +911,24 @@ mod tests {
         assert!((rot * Vec3::Z - dir.normalize()).length() < 1e-4);
         assert_eq!(rotation_facing(Vec3::ZERO), Quat::IDENTITY);
 
-        let e0 = Entity { index: 0, generation: 1 };
-        let e1 = Entity { index: 1, generation: 1 };
+        let e0 = Entity {
+            index: 0,
+            generation: 1,
+        };
+        let e1 = Entity {
+            index: 1,
+            generation: 1,
+        };
 
         let mut mats = PbrMaterialStore::default();
         mats.insert(e0, PbrMaterial::default());
-        mats.insert(e1, PbrMaterial { metallic: 1.0, ..Default::default() });
+        mats.insert(
+            e1,
+            PbrMaterial {
+                metallic: 1.0,
+                ..Default::default()
+            },
+        );
         assert_eq!(mats.len(), 2);
         assert_eq!(mats.get(e1).unwrap().metallic, 1.0);
         mats.remove(e0);

@@ -9,7 +9,9 @@ pub mod registry;
 pub mod stores;
 pub mod world;
 
-pub use entity::{sparse_lookup, sparse_set, Entity, EntityPool, SparseSet, CHUNK, NONE, PARALLEL_THRESHOLD};
+pub use entity::{
+    sparse_lookup, sparse_set, Entity, EntityPool, SparseSet, CHUNK, NONE, PARALLEL_THRESHOLD,
+};
 pub use hierarchy::{AncestorsIter, ChildrenIter, HierarchyError, ParentingStore};
 pub use reflect::{FieldKind, FieldMeta, FieldValue};
 pub use registry::{
@@ -19,7 +21,7 @@ pub use stores::{
     button_morph_system, button_raycast_system, character_controller_system,
     character_controller_system_ex, input_ingest_system, smoothstep01, spinner_system,
     transform_matrix_system, Button, ButtonStore, CharacterController, CharacterControllerStore,
-    MeshRenderer, MeshRendererStore, RenderableStore, SendPtr, Spinner, SpinnerStore, Transform, TransformStore, UserInputStore, MAX_PITCH,
-    MIN_PITCH, PITCH_LIMIT,
+    MeshRenderer, MeshRendererStore, RenderableStore, SendPtr, Spinner, SpinnerStore, Transform,
+    TransformStore, UserInputStore, MAX_PITCH, MIN_PITCH, PITCH_LIMIT,
 };
 pub use world::{BuiltinIds, World};

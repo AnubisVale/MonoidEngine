@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
-# MonoidEngine pre-commit hook: enforce rustc -D warnings and clippy::all with warnings denied.
+# MonoidEngine pre-commit hook: enforce the <1,000-line .rs file limit, cargo fmt --check,
+# rustc -D warnings, and clippy::all with warnings denied.
 # Enabled via `git config core.hooksPath .githooks` (or ./scripts/install-hooks.sh).
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 
-# Only lint when staged changes touch the Rust crate or lint automation itself.
+# Only check when staged changes touch the Rust crate or lint automation itself.
 staged="$(git diff --cached --name-only --diff-filter=ACMRD)"
-if ! printf '%s\n' "$staged" | grep -Eq '^(rust/|\.githooks/|\.github/|scripts/install-hooks)'; then
+if ! printf '%s\n' "$staged" | grep -Eq '^(rust/|\.githooks/|\.github/|scripts/)'; then
   exit 0
 fi
 
+echo "pre-commit: scripts/check-file-length.sh"
+if ! "$repo_root/scripts/check-file-length.sh"; then
+  echo "pre-commit: file-length check failed. Split .rs files of 1,000+ lines into submodules." >&2
+  exit 1
+fi
+
 if ! command -v cargo >/dev/null 2>&1; then
-  echo "pre-commit: cargo not found on PATH; cannot run clippy" >&2
+  echo "pre-commit: cargo not found on PATH; cannot run checks" >&2
+  exit 1
+fi
+if ! cargo fmt --version >/dev/null 2>&1; then
+  echo "pre-commit: rustfmt is not installed; run: rustup component add rustfmt" >&2
   exit 1
 fi
 if ! cargo clippy --version >/dev/null 2>&1; then
@@ -21,6 +32,12 @@ if ! cargo clippy --version >/dev/null 2>&1; then
 fi
 
 cd "$repo_root/rust"
+echo "pre-commit: cargo fmt --all -- --check"
+if ! cargo fmt --all -- --check; then
+  echo "pre-commit: formatting check failed. Run: cd rust && cargo fmt --all" >&2
+  exit 1
+fi
+
 echo "pre-commit: RUSTFLAGS=-D warnings cargo check --all-targets"
 if ! RUSTFLAGS="-D warnings" cargo check --all-targets; then
   echo "pre-commit: rustc check failed. Fix the warnings above." >&2
@@ -47,4 +64,4 @@ if rustup target list --installed 2>/dev/null | grep -qx 'aarch64-linux-android'
   fi
 fi
 
-echo "pre-commit: rustc + clippy clean."
+echo "pre-commit: file length + rustfmt + rustc + clippy clean."

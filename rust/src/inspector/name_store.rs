@@ -13,9 +13,15 @@ pub struct NameStore {
 }
 
 impl NameStore {
-    pub fn new() -> Self { Self::default() }
-    pub fn len(&self) -> usize { self.dense_entities.len() }
-    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len(&self) -> usize {
+        self.dense_entities.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.dense_entities.is_empty()
+    }
     #[inline]
     pub fn dense_of(&self, e: Entity) -> Option<usize> {
         sparse_lookup(&self.sparse, e.index).filter(|&d| self.entity[d] == e)
@@ -53,11 +59,13 @@ impl NameStore {
         }
     }
     pub fn remove(&mut self, e: Entity) -> bool {
-        let d = match self.dense_of(e) { Some(d) => d, None => return false };
+        let d = match self.dense_of(e) {
+            Some(d) => d,
+            None => return false,
+        };
         self.remove_row(d);
         true
     }
 }
-
 
 crate::impl_erased_store!(NameStore, "Name");

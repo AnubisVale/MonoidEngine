@@ -138,7 +138,6 @@ define_soa_store!(CapsuleColliderStore, CapsuleCollider, {
     "layer": FieldKind::Int { min: 0, max: i32::MAX } => get(|s, d| FieldValue::Int(s.layer_mask[d] as i32)), set(|s, d, v| { s.layer_mask[d] = v.as_i32() as u32; }),
 });
 
-
 /// Validate a BoxCollider returning PhysicsError on non-finite or non-positive extents.
 pub fn validate_box_collider(c: &BoxCollider) -> Result<(), crate::error::PhysicsError> {
     if c.half_extents.iter().any(|&v| !v.is_finite() || v <= 0.0) {
@@ -169,7 +168,8 @@ pub fn validate_sphere_collider(c: &SphereCollider) -> Result<(), crate::error::
 
 /// Validate a CapsuleCollider returning PhysicsError on invalid dimensions.
 pub fn validate_capsule_collider(c: &CapsuleCollider) -> Result<(), crate::error::PhysicsError> {
-    if !c.radius.is_finite() || c.radius <= 0.0 || !c.half_height.is_finite() || c.half_height < 0.0 {
+    if !c.radius.is_finite() || c.radius <= 0.0 || !c.half_height.is_finite() || c.half_height < 0.0
+    {
         return Err(crate::error::PhysicsError::InvalidShape {
             shape: "Capsule",
             detail: format!("radius={} half_height={} invalid", c.radius, c.half_height),
@@ -180,4 +180,3 @@ pub fn validate_capsule_collider(c: &CapsuleCollider) -> Result<(), crate::error
     }
     Ok(())
 }
-

@@ -58,7 +58,7 @@ pub fn generate_sdf_atlas() -> SdfFontAtlas {
         let cx = col * CELL_W as usize;
         let cy = row * CELL_H as usize;
         let rows = glyph_5x7(code);
-        for (gy, &bits) in rows.iter().enumerate() { 
+        for (gy, &bits) in rows.iter().enumerate() {
             for gx in 0..5usize {
                 if (bits & (1 << (4 - gx))) != 0 {
                     let bx = cx + pad_x + gx * scale;
@@ -84,12 +84,20 @@ pub fn generate_sdf_atlas() -> SdfFontAtlas {
     let inv_spread = 0.5 / SDF_SPREAD;
     for i in 0..(w * h) {
         // Signed distance: positive outside, negative inside.
-        let sd = if mask[i] { -d_in[i].sqrt() } else { d_out[i].sqrt() };
+        let sd = if mask[i] {
+            -d_in[i].sqrt()
+        } else {
+            d_out[i].sqrt()
+        };
         let norm = (0.5 - sd * inv_spread).clamp(0.0, 1.0);
         data[i] = (norm * 255.0 + 0.5) as u8;
     }
 
-    SdfFontAtlas { width: ATLAS_W, height: ATLAS_H, data }
+    SdfFontAtlas {
+        width: ATLAS_W,
+        height: ATLAS_H,
+        data,
+    }
 }
 
 const INF: f32 = 1e12;
@@ -98,7 +106,9 @@ const INF: f32 = 1e12;
 fn edt_2d(mask: &[bool], w: usize, h: usize, target: bool) -> Vec<f32> {
     let mut grid = vec![INF; w * h];
     for i in 0..(w * h) {
-        if mask[i] == target { grid[i] = 0.0; }
+        if mask[i] == target {
+            grid[i] = 0.0;
+        }
     }
     let max_dim = w.max(h);
     let mut f = vec![0.0f32; max_dim];
@@ -108,9 +118,13 @@ fn edt_2d(mask: &[bool], w: usize, h: usize, target: bool) -> Vec<f32> {
 
     // Pass 1: along columns
     for x in 0..w {
-        for y in 0..h { f[y] = grid[y * w + x]; }
+        for y in 0..h {
+            f[y] = grid[y * w + x];
+        }
         edt_1d(&f[..h], &mut d[..h], &mut v[..h], &mut z[..=h]);
-        for y in 0..h { grid[y * w + x] = d[y]; }
+        for y in 0..h {
+            grid[y * w + x] = d[y];
+        }
     }
     // Pass 2: along rows
     for y in 0..h {
@@ -131,7 +145,9 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     z[1] = INF;
     for q in 1..n {
         let fq = f[q];
-        if fq >= INF * 0.5 { continue; }
+        if fq >= INF * 0.5 {
+            continue;
+        }
         let qf = q as f32;
         loop {
             let vk = v[k];
@@ -157,7 +173,9 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     let mut k = 0usize;
     for (q, dq) in d.iter_mut().enumerate().take(n) {
         let qf = q as f32;
-        while z[k + 1] < qf { k += 1; }
+        while z[k + 1] < qf {
+            k += 1;
+        }
         let diff = qf - v[k] as f32;
         *dq = diff * diff + f[v[k]];
     }

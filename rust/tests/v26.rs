@@ -13,7 +13,11 @@ fn snap(w: &World) -> RenderSnapshot {
 }
 
 fn fid(e: Entity, c: ComponentId, i: u8) -> FieldId {
-    FieldId { entity: e, component: c, field_idx: i }
+    FieldId {
+        entity: e,
+        component: c,
+        field_idx: i,
+    }
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -32,7 +36,10 @@ fn contact_shadow_fields_exposed_in_ecs_inspector_with_defaults_and_clamps() {
     assert!(close(def.contact_shadow_thickness, 0.08));
 
     let comps = inspect_entity(&w, s.gi);
-    let gi_comp = comps.iter().find(|c| c.component == gi_id).expect("GI reflected");
+    let gi_comp = comps
+        .iter()
+        .find(|c| c.component == gi_id)
+        .expect("GI reflected");
     assert_eq!(GI_FIELDS.len(), 20);
     assert_eq!(gi_comp.fields.len(), 20);
     assert_eq!(gi_comp.fields[17].name, "contact_str");
@@ -40,28 +47,82 @@ fn contact_shadow_fields_exposed_in_ecs_inspector_with_defaults_and_clamps() {
     assert_eq!(gi_comp.fields[19].name, "contact_thick");
 
     // Strength clamp [0.0, 1.0]
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 17), FieldValue::Float(-1.5)));
-    assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_strength, 0.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 17), FieldValue::Float(4.2)));
-    assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_strength, 1.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 17), FieldValue::Float(0.65)));
-    assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_strength, 0.65));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 17),
+        FieldValue::Float(-1.5)
+    ));
+    assert!(close(
+        w.gi().get(s.gi).unwrap().contact_shadow_strength,
+        0.0
+    ));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 17),
+        FieldValue::Float(4.2)
+    ));
+    assert!(close(
+        w.gi().get(s.gi).unwrap().contact_shadow_strength,
+        1.0
+    ));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 17),
+        FieldValue::Float(0.65)
+    ));
+    assert!(close(
+        w.gi().get(s.gi).unwrap().contact_shadow_strength,
+        0.65
+    ));
 
     // Length clamp [0.05, 4.0]
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 18), FieldValue::Float(0.0)));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 18),
+        FieldValue::Float(0.0)
+    ));
     assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_length, 0.05));
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 18), FieldValue::Float(99.0)));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 18),
+        FieldValue::Float(99.0)
+    ));
     assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_length, 4.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 18), FieldValue::Float(1.25)));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 18),
+        FieldValue::Float(1.25)
+    ));
     assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_length, 1.25));
 
     // Thickness clamp [0.01, 1.0]
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 19), FieldValue::Float(-0.5)));
-    assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_thickness, 0.01));
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 19), FieldValue::Float(10.0)));
-    assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_thickness, 1.0));
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 19), FieldValue::Float(0.12)));
-    assert!(close(w.gi().get(s.gi).unwrap().contact_shadow_thickness, 0.12));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 19),
+        FieldValue::Float(-0.5)
+    ));
+    assert!(close(
+        w.gi().get(s.gi).unwrap().contact_shadow_thickness,
+        0.01
+    ));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 19),
+        FieldValue::Float(10.0)
+    ));
+    assert!(close(
+        w.gi().get(s.gi).unwrap().contact_shadow_thickness,
+        1.0
+    ));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 19),
+        FieldValue::Float(0.12)
+    ));
+    assert!(close(
+        w.gi().get(s.gi).unwrap().contact_shadow_thickness,
+        0.12
+    ));
 
     // Re-read via Inspector reflection
     let comps2 = inspect_entity(&w, s.gi);
@@ -85,7 +146,10 @@ fn contact_shadow_uniforms_pack_and_scale_proportionally_across_extreme_scales()
         let sn = snap(&w);
         let u = build_uniforms(&sn, 1080, 2400, 6, 0.0, 0, false).uniforms;
 
-        assert!(close(u.gi_params5[0], base_gi.contact_shadow_strength), "strength at {scale}");
+        assert!(
+            close(u.gi_params5[0], base_gi.contact_shadow_strength),
+            "strength at {scale}"
+        );
         assert!(
             close(u.gi_params5[1], base_gi.contact_shadow_length * scale),
             "contact_shadow_length scaled at {scale}: got {}",
@@ -101,7 +165,11 @@ fn contact_shadow_uniforms_pack_and_scale_proportionally_across_extreme_scales()
 
     // Disabling SSCS via strength = 0.0 packs cleanly into gi_params5.x
     let gi_id = BuiltinIds::DEFAULT.global_illumination;
-    assert!(apply_field_edit(&mut w, fid(s.gi, gi_id, 17), FieldValue::Float(0.0)));
+    assert!(apply_field_edit(
+        &mut w,
+        fid(s.gi, gi_id, 17),
+        FieldValue::Float(0.0)
+    ));
     let sn = snap(&w);
     let u = build_uniforms(&sn, 1080, 2400, 6, 0.0, 0, false).uniforms;
     assert_eq!(u.gi_params5[0], 0.0);
@@ -112,9 +180,21 @@ fn all_five_wgsl_shaders_validate_with_naga_and_match_uniform_layout() {
     let shaders = [
         ("pbr.wgsl", include_str!("../shaders/pbr.wgsl"), true),
         ("gi_hiz.wgsl", include_str!("../shaders/gi_hiz.wgsl"), false),
-        ("gi_voxel.wgsl", include_str!("../shaders/gi_voxel.wgsl"), true),
-        ("gi_resolve.wgsl", include_str!("../shaders/gi_resolve.wgsl"), true),
-        ("gi_composite.wgsl", include_str!("../shaders/gi_composite.wgsl"), true),
+        (
+            "gi_voxel.wgsl",
+            include_str!("../shaders/gi_voxel.wgsl"),
+            true,
+        ),
+        (
+            "gi_resolve.wgsl",
+            include_str!("../shaders/gi_resolve.wgsl"),
+            true,
+        ),
+        (
+            "gi_composite.wgsl",
+            include_str!("../shaders/gi_composite.wgsl"),
+            true,
+        ),
     ];
 
     for (name, src, has_uniforms) in shaders {
@@ -143,23 +223,53 @@ fn hybrid_vx_plus_sscs_shader_invariants_hold() {
     let c = include_str!("../shaders/gi_composite.wgsl");
 
     // SSCS function & mobile Vulkan step budget (8 steps)
-    assert!(r.contains("fn trace_contact_shadow("), "gi_resolve.wgsl must define trace_contact_shadow");
-    assert!(r.contains("const CS_STEPS: i32 = 8;"), "SSCS must stay within 8-step mobile budget");
+    assert!(
+        r.contains("fn trace_contact_shadow("),
+        "gi_resolve.wgsl must define trace_contact_shadow"
+    );
+    assert!(
+        r.contains("const CS_STEPS: i32 = 8;"),
+        "SSCS must stay within 8-step mobile budget"
+    );
 
     // Scale- & pixel-footprint-aware normal bias and depth thickness
-    assert!(r.contains("pixel_world * 1.5"), "SSCS normal bias must be pixel-footprint aware");
-    assert!(r.contains("pixel_world * 2.5"), "SSCS depth thickness must be pixel-footprint aware");
-    assert!(r.contains("u.screen_params.y * 0.15"), "SSCS screen march must clamp for cache locality");
+    assert!(
+        r.contains("pixel_world * 1.5"),
+        "SSCS normal bias must be pixel-footprint aware"
+    );
+    assert!(
+        r.contains("pixel_world * 2.5"),
+        "SSCS depth thickness must be pixel-footprint aware"
+    );
+    assert!(
+        r.contains("u.screen_params.y * 0.15"),
+        "SSCS screen march must clamp for cache locality"
+    );
 
     // Smooth fading near ray end, screen border, and slab back
     assert!(r.contains("ray_fade") && r.contains("border_fade") && r.contains("thick_fade"));
 
     // Hybrid VX + SSCS combination with early-out when already in VX shadow
-    assert!(r.contains("trace_sun_visibility("), "VX shadow march must remain active");
-    assert!(r.contains("vx_vis > 0.02"), "SSCS should early-out when pixel is already in VX shadow");
-    assert!(r.contains("sun_vis = min(vx_vis, sscs_vis);"), "VX and SSCS must combine via min()");
+    assert!(
+        r.contains("trace_sun_visibility("),
+        "VX shadow march must remain active"
+    );
+    assert!(
+        r.contains("vx_vis > 0.02"),
+        "SSCS should early-out when pixel is already in VX shadow"
+    );
+    assert!(
+        r.contains("sun_vis = min(vx_vis, sscs_vis);"),
+        "VX and SSCS must combine via min()"
+    );
 
     // Zero extra render passes or shadow-map bindings in composite
-    assert!(!c.contains("shadow_map"), "MonoidEngine uses hybrid VX + SSCS, not shadow maps");
-    assert!(c.contains("sun_vis"), "gi_composite.wgsl must apply packed sun_vis from gi_spec.a");
+    assert!(
+        !c.contains("shadow_map"),
+        "MonoidEngine uses hybrid VX + SSCS, not shadow maps"
+    );
+    assert!(
+        c.contains("sun_vis"),
+        "gi_composite.wgsl must apply packed sun_vis from gi_spec.a"
+    );
 }
