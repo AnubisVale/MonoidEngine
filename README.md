@@ -56,6 +56,10 @@ A compact, unlit-free, physically based real-time 3D game engine and Android ren
 | `rust/tests/` | Host unit/integration test suite (72 tests, including `naga` WGSL validation) |
 | `android/` | Thin Android `SurfaceView` + JNI + virtual joystick + IME bridge |
 | `build.sh` | Cross-compiles `aarch64-linux-android` Rust library and packages/signs the APK |
+| `.githooks/pre-commit` | Versioned git hook that runs `clippy::all` with `-D warnings` before each commit |
+| `scripts/install-hooks.sh` | One-command setup that points git at `.githooks/` |
+| `scripts/coverage.sh` | Measures unit/integration coverage with `cargo-llvm-cov` and enforces the thresholds |
+| `.github/workflows/ci.yml` | GitHub Actions CI: clippy lint job, tests, and Codecov coverage |
 
 ## Building & Testing
 
@@ -93,3 +97,20 @@ cd rust && RUSTFLAGS="-D warnings" cargo test && cargo test --release
 - All subsystems expose typed `thiserror` errors in `rust/src/error.rs` (`EcsError`, `PhysicsError`, `RenderGraphError`, `RendererError`, `LoggingError`, `EngineError` / `MonoidError`) with zero `anyhow` usage.
 - `rust/src/logging.rs` provides a structured `log::Log` implementation with a 512-entry in-memory crash ring buffer, rotating file sink (`monoid.log`), panic hook, `guard_boundary` `catch_unwind` wrappers at JNI and engine-thread boundaries, and standalone `crash-<timestamp>.log` dumps.
 - On Android, logs and crash dumps are written automatically to `Android/data/com.styx.pbrviz/files/logs/`.
+
+### Linting (`clippy::all`) & Git Hooks
+`clippy::all` is enforced as errors. `rust/Cargo.toml` sets `[lints.clippy] all = "deny"` and `[lints.rust] warnings = "deny"`, so even a plain `cargo clippy` fails on any `clippy::all` lint or compiler warning.
+
+```bash
+# One-time setup on a fresh clone: enable the versioned pre-commit hook
+./scripts/install-hooks.sh          # same as: git config core.hooksPath .githooks
+rustup component add clippy         # if clippy is not installed yet
+
+# Manual lint (host + Android target)
+cd rust
+cargo clippy --all-targets -- -D clippy::all -D warnings
+cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
+```
+
+- **Pre-commit hook** (`.githooks/pre-commit`): when staged changes touch `rust/`, `.githooks/`, `.github/`, or `scripts/install-hooks.sh`, it runs `cargo clippy --all-targets -- -D clippy::all -D warnings` (plus the `aarch64-linux-android` target when installed) and blocks the commit if anything is flagged.
+- **CI** (`.github/workflows/ci.yml`): a `clippy` job installs clippy and runs the same checks on host and `aarch64-linux-android` before the test & coverage job, on every push and pull request to `main`.

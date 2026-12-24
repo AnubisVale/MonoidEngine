@@ -1023,6 +1023,7 @@ pub struct RenderableStore {
 impl RenderableStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn insert(&mut self, e: Entity, mesh_id: u32, transforms: &TransformStore) {
         let td = transforms.dense_of(e).map(|d| d as u32).unwrap_or(NONE);
@@ -1342,7 +1343,7 @@ impl ParentingStore {
 }
 
 pub struct ChildrenIter<'a> { store: &'a ParentingStore, cur: Entity, remaining: u32 }
-impl<'a> Iterator for ChildrenIter<'a> {
+impl Iterator for ChildrenIter<'_> {
     type Item = Entity;
     fn next(&mut self) -> Option<Entity> {
         if self.cur.is_null() || self.remaining == 0 { return None; }
@@ -1353,7 +1354,7 @@ impl<'a> Iterator for ChildrenIter<'a> {
     }
 }
 pub struct AncestorsIter<'a> { store: &'a ParentingStore, cur: Entity }
-impl<'a> Iterator for AncestorsIter<'a> {
+impl Iterator for AncestorsIter<'_> {
     type Item = Entity;
     fn next(&mut self) -> Option<Entity> {
         if self.cur.is_null() { return None; }

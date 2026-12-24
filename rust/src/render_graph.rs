@@ -315,8 +315,8 @@ impl<K> RenderGraphBuilder<K> {
         // 3. Full-graph cycle detection via Kahn's algorithm.
         {
             let mut indeg = vec![0usize; n_passes];
-            for u in 0..n_passes {
-                for &v in &adj[u] {
+            for neighbors in adj.iter().take(n_passes) {
+                for &v in neighbors {
                     indeg[v] += 1;
                 }
             }

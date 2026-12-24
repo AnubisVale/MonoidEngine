@@ -58,8 +58,7 @@ pub fn generate_sdf_atlas() -> SdfFontAtlas {
         let cx = col * CELL_W as usize;
         let cy = row * CELL_H as usize;
         let rows = glyph_5x7(code);
-        for gy in 0..7usize {
-            let bits = rows[gy];
+        for (gy, &bits) in rows.iter().enumerate() { 
             for gx in 0..5usize {
                 if (bits & (1 << (4 - gx))) != 0 {
                     let bx = cx + pad_x + gx * scale;
@@ -156,11 +155,11 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
         }
     }
     let mut k = 0usize;
-    for q in 0..n {
+    for (q, dq) in d.iter_mut().enumerate().take(n) {
         let qf = q as f32;
         while z[k + 1] < qf { k += 1; }
         let diff = qf - v[k] as f32;
-        d[q] = diff * diff + f[v[k]];
+        *dq = diff * diff + f[v[k]];
     }
 }
 

@@ -332,11 +332,11 @@ impl Scheduler {
             let mut stack = vec![from];
             let mut seen = vec![false; n];
             while let Some(u) = stack.pop() {
-                for v in 0..n {
+                for (v, was_seen) in seen.iter_mut().enumerate() {
                     if !edge[u][v] { continue; }
                     if skip_direct && u == from && v == to { continue; }
                     if v == to { return true; }
-                    if !seen[v] { seen[v] = true; stack.push(v); }
+                    if !*was_seen { *was_seen = true; stack.push(v); }
                 }
             }
             false
@@ -413,7 +413,7 @@ impl Scheduler {
     }
 }
 
-impl<'a> TickContext {
+impl TickContext {
     pub fn new(num_workers: usize) -> TickContext {
         TickContext { dt: 0.0, input: InputFrame::default(), rays: &[], pointer_events: &[], commands: CommandBuffers::new(num_workers), button_hits: 0 }
     }

@@ -956,10 +956,8 @@ fn deepest_solid_contact(
             continue;
         }
         if let Some(m) = collide_shapes(shape, &entry.shape, epa) {
-            if m.depth > 1e-5 {
-                if deepest.map_or(true, |d| m.depth > d.depth) {
-                    deepest = Some(m);
-                }
+            if m.depth > 1e-5 && deepest.is_none_or(|d| m.depth > d.depth) {
+                deepest = Some(m);
             }
         }
     }

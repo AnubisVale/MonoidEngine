@@ -11,8 +11,29 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  clippy:
+    name: Clippy (clippy::all, -D warnings)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain, clippy & Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+
+      - name: Run clippy::all with warnings denied (host)
+        working-directory: rust
+        run: cargo clippy --all-targets -- -D clippy::all -D warnings
+
+      - name: Run clippy::all with warnings denied (aarch64-linux-android)
+        working-directory: rust
+        run: cargo clippy --all-targets --target aarch64-linux-android -- -D clippy::all -D warnings
+
   test-and-coverage:
     name: Test & Codecov Coverage
+    needs: clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -92,7 +92,10 @@ fn reaches(s: &Scheduler, a: usize, b: usize) -> bool {
     let mut stack = vec![a];
     let mut seen = vec![false; s.nodes.len()];
     while let Some(x) = stack.pop() {
-        for &y in &s.nodes[x].dependents { if y == b { return true; } if !seen[y] { seen[y] = true; stack.push(y); } }
+        for &y in &s.nodes[x].dependents {
+            if y == b { return true; }
+            if !seen[y] { seen[y] = true; stack.push(y); }
+        }
     }
     false
 }
@@ -156,7 +159,7 @@ fn controller_pitch_strictly_locked_at_85_degrees_never_flips() {
                 for &e in &es {
                     let p = w.controllers.pitch[w.controllers.dense_of(e).unwrap()];
                     assert_eq!(p, limit, "n={n} delta={delta}: pitch must be locked at limit");
-                    assert!(p >= MIN_PITCH && p <= MAX_PITCH);
+                    assert!((MIN_PITCH..=MAX_PITCH).contains(&p));
                     // view never flips: camera up stays pointing upward
                     let up = w.transforms.get(e).unwrap().rot * Vec3::Y;
                     assert!(up.y > 0.08, "view flipped upside down: up={up:?}");

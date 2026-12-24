@@ -157,13 +157,13 @@ fn systems_2048_entities_parallel_path() {
     let pool = BatchPool::new();
     let sched = Scheduler::engine_default();
     let mut ctx = TickContext::new(pool.num_workers());
-    assert!(2048 >= PARALLEL_THRESHOLD);
+    const { assert!(2048 >= PARALLEL_THRESHOLD) };
     let n = 2048;
     let w = simulate(n, 90, 1.0 / 120.0);
     let exp = expected(n, 90, 1.0 / 120.0);
     // dense order equals spawn order here (no removals)
-    for i in 0..n {
-        assert!(mat_close(&w.transforms.world_mat[i], &exp[i]), "entity {i}");
+    for (i, e) in exp.iter().enumerate().take(n) {
+        assert!(mat_close(&w.transforms.world_mat[i], e), "entity {i}");
         assert!((w.transforms.rot[i].length() - 1.0).abs() < 1e-4);
     }
     // parallel result must equal a forced-sequential result: compare against 200 entities run (< threshold)
@@ -186,7 +186,7 @@ struct Msg { seq: u64, data: Vec<u64> }
 
 #[test]
 fn triple_buffer_concurrent_producer_consumer() {
-    let (mut p, mut c) = TripleBuffer::<Msg>::new();
+    let (mut p, mut c) = TripleBuffer::<Msg>::channel();
     let done = Arc::new(AtomicBool::new(false));
     let d2 = done.clone();
     const N: u64 = 200_000;
@@ -566,9 +566,9 @@ fn input_bridge_concurrent_no_lost_look_deltas() {
     let b2 = bridge.clone();
     const N: usize = 100_000;
     let producer = std::thread::spawn(move || {
-        for i in 0..N {
+        for _ in 0..N {
             b2.add_look_delta(0.001, -0.002);
-            b2.set_move_axes(if i % 2 == 0 { 0.5 } else { 0.5 }, 1.0);
+            b2.set_move_axes(0.5, 1.0);
         }
     });
     let mut sum = Vec2::ZERO;

@@ -24,7 +24,7 @@ unsafe impl<T: Send> Send for Producer<T> {}
 unsafe impl<T: Send> Send for Consumer<T> {}
 
 impl<T: Default> TripleBuffer<T> {
-    pub fn new() -> (Producer<T>, Consumer<T>) { Self::new_with(T::default, T::default, T::default) }
+    pub fn channel() -> (Producer<T>, Consumer<T>) { Self::new_with(T::default, T::default, T::default) }
 }
 
 impl<T> TripleBuffer<T> {
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn triple_buffer_publishes_latest_and_handles_multiple_writes() {
-        let (mut prod, mut cons) = TripleBuffer::<u64>::new();
+        let (mut prod, mut cons) = TripleBuffer::<u64>::channel();
         assert_eq!(*cons.read(), 0);
         assert!(!cons.update());
 

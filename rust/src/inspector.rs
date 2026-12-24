@@ -644,7 +644,7 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 0 => world.transforms.pos[d].x = as_f32,
                 1 => world.transforms.pos[d].y = as_f32,
                 2 => world.transforms.pos[d].z = as_f32,
-                3 | 4 | 5 => {
+                3..=5 => {
                     let (mut ry, mut rx, mut rz) = world.transforms.rot[d].to_euler(EulerRot::YXZ);
                     match id.field_idx {
                         3 => rx = as_f32.to_radians(),
@@ -665,7 +665,7 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
         ComponentKind::Spinner => {
             let d = match world.spinners.dense_of(e) { Some(d) => d, None => return false };
             match id.field_idx {
-                0 | 1 | 2 => {
+                0..=2 => {
                     let mut a = world.spinners.axis[d];
                     match id.field_idx {
                         0 => a.x = as_f32,

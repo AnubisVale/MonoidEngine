@@ -620,17 +620,23 @@ fn build_gi_targets(core: &Core, w: u32, h: u32) -> GiTargets {
     }
 }
 
-fn make_voxel_inject_binds(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    ubuf: &wgpu::Buffer,
-    counts: &wgpu::Buffer,
-    meshes: &wgpu::Buffer,
-    quads: &wgpu::Buffer,
-    voxel_full_views: &[wgpu::TextureView; 2],
-    voxel_mip_views: &[[wgpu::TextureView; VOXEL_MIPS as usize]; 2],
-    linear_sampler: &wgpu::Sampler,
-) -> [wgpu::BindGroup; 2] {
+/// GPU resources bound by the voxel-injection compute pass (borrowed).
+struct VoxelInjectBindInputs<'a> {
+    device: &'a wgpu::Device,
+    layout: &'a wgpu::BindGroupLayout,
+    ubuf: &'a wgpu::Buffer,
+    counts: &'a wgpu::Buffer,
+    meshes: &'a wgpu::Buffer,
+    quads: &'a wgpu::Buffer,
+    voxel_full_views: &'a [wgpu::TextureView; 2],
+    voxel_mip_views: &'a [[wgpu::TextureView; VOXEL_MIPS as usize]; 2],
+    linear_sampler: &'a wgpu::Sampler,
+}
+
+fn make_voxel_inject_binds(inputs: &VoxelInjectBindInputs<'_>) -> [wgpu::BindGroup; 2] {
+    let &VoxelInjectBindInputs {
+        device, layout, ubuf, counts, meshes, quads, voxel_full_views, voxel_mip_views, linear_sampler,
+    } = inputs;
     std::array::from_fn(|ping| {
         let prev = 1 - ping;
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -668,6 +674,10 @@ pub struct Renderer {
     inv_view_proj: Mat4,
     eye: Vec3,
     view_size: (f32, f32),
+}
+
+impl Default for Renderer {
+    fn default() -> Self { Self::new() }
 }
 
 impl Renderer {
@@ -922,10 +932,11 @@ impl Renderer {
                 bgl_storage_tex(6, wgpu::TextureViewDimension::D3, HDR),
             ],
         );
-        let voxel_inject_binds = make_voxel_inject_binds(
-            &device, &voxel_inject_layout, &ubuf, &voxel_counts_buf, &voxel_meshes_buf, &voxel_quads_buf,
-            &voxel_full_views, &voxel_mip_views, &linear_sampler,
-        );
+        let voxel_inject_binds = make_voxel_inject_binds(&VoxelInjectBindInputs {
+            device: &device, layout: &voxel_inject_layout, ubuf: &ubuf, counts: &voxel_counts_buf,
+            meshes: &voxel_meshes_buf, quads: &voxel_quads_buf, voxel_full_views: &voxel_full_views,
+            voxel_mip_views: &voxel_mip_views, linear_sampler: &linear_sampler,
+        });
         let (voxel_mip_layout, voxel_mip_pipe) = create_compute_pass(
             &device, "voxel_mip_bgl", &voxel_shader, "cs_voxel_mip",
             &[
@@ -1312,11 +1323,12 @@ impl Renderer {
                 rebuild_voxel_bg = true;
             }
             if rebuild_voxel_bg {
-                core.voxel_inject_binds = make_voxel_inject_binds(
-                    &core.device, &core.voxel_inject_layout, &core.ubuf, &core.voxel_counts_buf,
-                    &core.voxel_meshes_buf, &core.voxel_quads_buf, &core.voxel_full_views,
-                    &core.voxel_mip_views, &core.linear_sampler,
-                );
+                core.voxel_inject_binds = make_voxel_inject_binds(&VoxelInjectBindInputs {
+                    device: &core.device, layout: &core.voxel_inject_layout, ubuf: &core.ubuf,
+                    counts: &core.voxel_counts_buf, meshes: &core.voxel_meshes_buf, quads: &core.voxel_quads_buf,
+                    voxel_full_views: &core.voxel_full_views, voxel_mip_views: &core.voxel_mip_views,
+                    linear_sampler: &core.linear_sampler,
+                });
             }
             if !core.scratch_meshes.is_empty() {
                 core.queue.write_buffer(&core.voxel_meshes_buf, 0, bytemuck::cast_slice(&core.scratch_meshes));

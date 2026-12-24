@@ -112,7 +112,9 @@ impl EngineHandle {
             .name("ecs-engine".into())
             .spawn(move || {
                 if let Err(err) = crate::logging::guard_boundary("ecs_engine_thread", std::panic::AssertUnwindSafe(move || {
-                    engine_main(producer, tap_rx, ptr_rx, edit_rx, kbd_c, input2, r, p);
+                    engine_main(EngineThreadInputs {
+                        producer, taps: tap_rx, ptr_rx, edit_rx, kbd_mailbox: kbd_c, input: input2, running: r, paused: p,
+                    });
                 })) {
                     log::error!("ecs-engine thread terminated with error: {err}");
                 }
@@ -295,7 +297,20 @@ pub fn spawn_scene(world: &mut World) -> SceneEntities {
     SceneEntities { main_cube: cube, child_cube: child, floor, test_objects, player, inspector_canvas, skybox, gi, key_light, fill_light, rim_light }
 }
 
-fn engine_main(mut producer: Producer<RenderSnapshot>, taps: TapConsumer, ptr_rx: PointerConsumer, edit_rx: FieldEditConsumer, kbd_mailbox: Arc<KeyboardRequestMailbox>, input: Arc<InputBridge>, running: Arc<AtomicBool>, paused: Arc<AtomicBool>) {
+/// Channels and shared flags handed to the `ecs-engine` thread at startup.
+struct EngineThreadInputs {
+    producer: Producer<RenderSnapshot>,
+    taps: TapConsumer,
+    ptr_rx: PointerConsumer,
+    edit_rx: FieldEditConsumer,
+    kbd_mailbox: Arc<KeyboardRequestMailbox>,
+    input: Arc<InputBridge>,
+    running: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+}
+
+fn engine_main(inputs: EngineThreadInputs) {
+    let EngineThreadInputs { mut producer, taps, ptr_rx, edit_rx, kbd_mailbox, input, running, paused } = inputs;
     let tid = current_tid();
     let mut world = World::default();
     // Persistent execution engine: worker pool + system DAG scheduler, owned by this thread.
@@ -434,6 +449,30 @@ pub fn fill_snapshot(slot: &mut RenderSnapshot, world: &World, hz: f32, ticks: u
     slot.locomotion_mode = world.locomotions.get(world.player).map(|l| l.mode).unwrap_or(0);
 }
 
+fn reset_player(world: &mut World) {
+    let p = world.player;
+    if let Some(d) = world.transforms.dense_of(p) {
+        world.transforms.pos[d] = PLAYER_START.into();
+        world.transforms.rot[d] = Quat::IDENTITY;
+    }
+    if let Some(d) = world.controllers.dense_of(p) {
+        world.controllers.yaw[d] = 0.0;
+        world.controllers.pitch[d] = 0.0;
+        world.controllers.velocity[d] = glam::Vec3A::ZERO;
+    }
+    if let Some(d) = world.locomotions.dense_of(p) {
+        world.locomotions.velocity[d] = [0.0; 3];
+        world.locomotions.grounded[d] = false;
+        world.locomotions.coyote_timer[d] = 0.0;
+        world.locomotions.jump_buffer_timer[d] = 0.0;
+    }
+    if let Some(d) = world.inputs.dense_of(p) {
+        world.inputs.look_delta[d] = glam::Vec2::ZERO;
+        world.inputs.jump[d] = false;
+        world.inputs.cycle_mode[d] = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,29 +505,5 @@ mod tests {
         let hz = e.consumer.read().tick_hz;
         println!("engine tick_hz ~ {hz:.1}, tid {}", s.engine_tid);
         e.shutdown();
-    }
-}
-
-fn reset_player(world: &mut World) {
-    let p = world.player;
-    if let Some(d) = world.transforms.dense_of(p) {
-        world.transforms.pos[d] = PLAYER_START.into();
-        world.transforms.rot[d] = Quat::IDENTITY;
-    }
-    if let Some(d) = world.controllers.dense_of(p) {
-        world.controllers.yaw[d] = 0.0;
-        world.controllers.pitch[d] = 0.0;
-        world.controllers.velocity[d] = glam::Vec3A::ZERO;
-    }
-    if let Some(d) = world.locomotions.dense_of(p) {
-        world.locomotions.velocity[d] = [0.0; 3];
-        world.locomotions.grounded[d] = false;
-        world.locomotions.coyote_timer[d] = 0.0;
-        world.locomotions.jump_buffer_timer[d] = 0.0;
-    }
-    if let Some(d) = world.inputs.dense_of(p) {
-        world.inputs.look_delta[d] = glam::Vec2::ZERO;
-        world.inputs.jump[d] = false;
-        world.inputs.cycle_mode[d] = false;
     }
 }

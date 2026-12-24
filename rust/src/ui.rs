@@ -55,7 +55,7 @@ pub fn active_camera_entity(world: &World) -> Option<Entity> {
 
 fn key_light_dir(world: &World) -> Option<Vec3> {
     let e = world.key_light;
-    if world.lights.dense_of(e).is_none() { return None; }
+    world.lights.dense_of(e)?;
     let td = world.transforms.dense_of(e)?;
     Some((world.transforms.rot[td] * Vec3::Z).normalize_or_zero())
 }
@@ -131,9 +131,9 @@ pub const KEY_LIGHT_KELVIN: f32 = 5600.0;
 
 pub fn kelvin_to_rgb(k: f32) -> [f32; 3] {
     let t = (k / 100.0).clamp(10.0, 400.0);
-    let r = if t <= 66.0 { 255.0 } else { 329.698727446 * (t - 60.0).powf(-0.1332047592) };
-    let g = if t <= 66.0 { 99.4708025861 * t.ln() - 161.1195681661 } else { 288.1221695283 * (t - 60.0).powf(-0.0755148492) };
-    let b = if t >= 66.0 { 255.0 } else if t <= 19.0 { 0.0 } else { 138.5177312231 * (t - 10.0).ln() - 305.0447927307 };
+    let r = if t <= 66.0 { 255.0 } else { 329.698_73 * (t - 60.0).powf(-0.133_204_76) };
+    let g = if t <= 66.0 { 99.470_8 * t.ln() - 161.119_57 } else { 288.122_16 * (t - 60.0).powf(-0.075_514_846) };
+    let b = if t >= 66.0 { 255.0 } else if t <= 19.0 { 0.0 } else { 138.517_73 * (t - 10.0).ln() - 305.044_8 };
     [r, g, b].map(|c| srgb_to_linear(c.clamp(0.0, 255.0) / 255.0))
 }
 pub fn default_key_light() -> DirectionalLight { DirectionalLight { color: kelvin_to_rgb(KEY_LIGHT_KELVIN), intensity: 3.0 } }
@@ -450,6 +450,7 @@ pub struct UIImageStore {
 impl UIImageStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn insert(&mut self, e: Entity, img: UIImage) {
         if let Some(d) = self.dense_of(e) {
@@ -534,6 +535,7 @@ pub struct UITextStore {
 impl UITextStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn insert(&mut self, e: Entity, t: UIText) {
         if let Some(d) = self.dense_of(e) {
@@ -599,6 +601,7 @@ pub struct UISliderStore {
 impl UISliderStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn insert(&mut self, e: Entity, s: UISlider) {
         if let Some(d) = self.dense_of(e) {
@@ -679,6 +682,7 @@ pub struct UIButtonStore {
 impl UIButtonStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn insert(&mut self, e: Entity, b: UIButton) {
         if let Some(d) = self.dense_of(e) {
@@ -743,6 +747,7 @@ pub struct UIDraggableStore {
 impl UIDraggableStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn get(&self, e: Entity) -> Option<UIDraggable> {
         self.dense_of(e).map(|d| UIDraggable {
@@ -835,6 +840,7 @@ pub struct UIScrollViewStore {
 impl UIScrollViewStore {
     pub fn new() -> Self { Self::default() }
     pub fn len(&self) -> usize { self.dense_entities.len() }
+    pub fn is_empty(&self) -> bool { self.dense_entities.is_empty() }
     #[inline] pub fn dense_of(&self, e: Entity) -> Option<usize> { sparse_lookup(&self.sparse, e.index) }
     pub fn get(&self, e: Entity) -> Option<UIScrollView> {
         self.dense_of(e).map(|d| UIScrollView {
@@ -1090,7 +1096,7 @@ fn intersect_ray_plane(ray: Ray, plane_pt: Vec3, plane_n: Vec3) -> Option<Vec3> 
     let denom = ray.1.dot(plane_n);
     if denom.abs() < 1e-5 { return None; }
     let t = (plane_pt - ray.0).dot(plane_n) / denom;
-    if t < 0.0 || t > 200.0 { return None; }
+    if !(0.0..=200.0).contains(&t) { return None; }
     Some(ray.0 + ray.1 * t)
 }
 
@@ -1219,7 +1225,7 @@ fn execute_button_action(world: &mut World, action: UIButtonAction) {
 
 /// Integrate inertial scroll velocity for every UIScrollView not actively being dragged.
 pub fn ui_scroll_inertia_system(dt: f32, world: &mut World) {
-    if dt <= 0.0 || world.ui_scroll_views.len() == 0 { return; }
+    if dt <= 0.0 || world.ui_scroll_views.is_empty() { return; }
     let active = world.ui_pointer.active_scroll;
     for sd in 0..world.ui_scroll_views.len() {
         if world.ui_scroll_views.enabled[sd] == 0 { continue; }
@@ -1722,7 +1728,7 @@ mod tests {
         w.tick(1.0 / 60.0, &pool, &sched, &mut ctx);
 
         // Exercise UIDraggable on the Inspector title bar via real world-space raycast
-        assert!(w.ui_draggables.len() >= 1);
+        assert!(!w.ui_draggables.is_empty());
         let drag_entity = w.ui_draggables.entity[0];
         let drag_rd = w.rects.dense_of(drag_entity).unwrap();
         let drag_rect = w.rects.local_rect[drag_rd];
@@ -1759,7 +1765,7 @@ mod tests {
         assert!((pos_after - pos_before).length() > 0.05, "dragging title bar should move canvas");
 
         // Exercise UIScrollView drag gesture
-        if w.ui_scroll_views.len() > 0 {
+        if !w.ui_scroll_views.is_empty() {
             let sv_entity = w.ui_scroll_views.entity[0];
             w.ui_scroll_views.content_height[0] = 900.0;
             let sv_rd = w.rects.dense_of(sv_entity).unwrap();
