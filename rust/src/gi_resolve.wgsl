@@ -34,6 +34,7 @@ struct Uniforms {
     gi_params1: vec4<f32>,     // x = voxel_world_extent, y = gtao_intensity, z = gtao_radius, w = bent_normal_strength
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
+    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness, zw = unused
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -227,11 +228,15 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     let jitter = ign(vec2<f32>(gid.xy));
 
     // =========================================================================
-    // PART 1: Canonical Jimenez 2016 GTAO + Analytical Bent Normals
+    // PART 1: Visibility Bitmask SSGI / GTGI (Therrien & Levesque 2023)
+    //         32-bit u32 sector bitmask per slice -> thin-surface-aware AO,
+    //         bent normal from unoccluded sectors, AND near-field diffuse bounce
     // =========================================================================
     let gtao_int = u.gi_params1.y;
     let gtao_rad = max(u.gi_params1.z, 0.05);
     let bent_k = clamp(u.gi_params1.w, 0.0, 1.0);
+    let gtgi_int = max(u.gi_params4.x, 0.0);
+    let gtgi_thick = max(u.gi_params4.y, 0.02);
 
     let view_z = max(-(u.view_mat * vec4<f32>(P, 1.0)).z, 0.05);
     let proj_scale = abs(u.proj_mat[1][1]) * 0.5 * u.screen_params.y;
@@ -242,6 +247,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var ao_sum = 0.0;
     var bent_acc = N * 0.15;
+    var gtgi_sum = vec3<f32>(0.0);
     let slice_angle_step = PI / f32(GTAO_SLICES);
 
     for (var sl = 0; sl < GTAO_SLICES; sl = sl + 1) {
@@ -249,7 +255,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let dir_2d = vec2<f32>(cos(phi), sin(phi)) / u.screen_params.xy;
         let slice_world = normalize(cam_right * cos(phi) - cam_up * sin(phi));
 
-        // Project shading normal N onto the slice plane spanned by (slice_world, V)
+        // Project shading normal N onto the slice plane spanned by (ortho_dir, V)
         let ortho_dir = normalize(slice_world - V * dot(slice_world, V));
         let plane_n = normalize(cross(ortho_dir, V));
         let proj_n = N - plane_n * dot(N, plane_n);
@@ -258,68 +264,87 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cos_n = clamp(dot(proj_n_unit, V), -1.0, 1.0);
         let n_sign = select(-1.0, 1.0, dot(proj_n_unit, ortho_dir) >= 0.0);
         let n_ang = n_sign * acos(cos_n);
+        let hemi_min = n_ang - HALF_PI;
 
-        // Initialize horizon cosines to the tangent plane on each side
-        var h_pos = cos(clamp(n_ang + HALF_PI, -PI, PI));
-        var h_neg = cos(clamp(n_ang - HALF_PI, -PI, PI));
-        var max_c_pos = -1.0;
-        var max_c_neg = -1.0;
+        var vis_mask: u32 = 0u;
+        var gtgi_slice = vec3<f32>(0.0);
 
-        for (var st = 1; st <= GTAO_STEPS; st = st + 1) {
-            let frac = (f32(st) - 0.5 + 0.5 * jitter) / f32(GTAO_STEPS);
-            let step_px = frac * px_radius;
-            let hiz_mip = i32(clamp(floor(log2(max(step_px * 0.5, 1.0))), 0.0, 4.0));
-            let delta_uv = dir_2d * step_px;
+        for (var side_i = 0; side_i < 2; side_i = side_i + 1) {
+            let side = select(-1.0, 1.0, side_i == 0);
+            for (var st = 1; st <= GTAO_STEPS; st = st + 1) {
+                let frac = (f32(st) - 0.5 + 0.5 * jitter) / f32(GTAO_STEPS);
+                let step_px = frac * px_radius;
+                let hiz_mip = i32(clamp(floor(log2(max(step_px * 0.5, 1.0))), 0.0, 4.0));
+                let uv_s = uv + dir_2d * (side * step_px);
 
-            // +side
-            let uv_p = uv + delta_uv;
-            if (all(uv_p >= vec2<f32>(0.0)) && all(uv_p <= vec2<f32>(1.0))) {
-                let d_p = load_hiz(uv_p, hiz_mip);
-                if (d_p < 0.99999) {
-                    let sp = reconstruct_world_pos(uv_p, d_p) - P;
-                    let dist = length(sp);
-                    if (dist > 1e-4) {
-                        // Quadratic distance falloff + thin-surface attenuation beyond gtao_rad
-                        let r_ratio = dist / gtao_rad;
-                        let falloff = clamp(1.0 - r_ratio * r_ratio, 0.0, 1.0);
-                        let c = dot(sp / dist, V);
-                        max_c_pos = max(max_c_pos, mix(-1.0, c, falloff));
-                    }
+                if (any(uv_s < vec2<f32>(0.0)) || any(uv_s > vec2<f32>(1.0))) { continue; }
+                let d_s = load_hiz(uv_s, hiz_mip);
+                if (d_s >= 0.99999) { continue; }
+
+                let delta = reconstruct_world_pos(uv_s, d_s) - P;
+                let dist = length(delta);
+                if (dist <= 1e-4 || dist >= gtao_rad) { continue; }
+
+                let r_ratio = dist / gtao_rad;
+                let falloff = clamp(1.0 - r_ratio * r_ratio, 0.0, 1.0);
+
+                // Project front & thickness-offset back of the sample onto the slice hemisphere
+                let v_front = delta / dist;
+                let v_back = normalize(delta - V * gtgi_thick);
+                let ang_front = side * acos(clamp(dot(v_front, V), -1.0, 1.0));
+                let ang_back  = side * acos(clamp(dot(v_back,  V), -1.0, 1.0));
+                let lo_ang = min(ang_front, ang_back);
+                let hi_ang = max(ang_front, ang_back);
+
+                let u0 = clamp((lo_ang - hemi_min) / PI, 0.0, 1.0);
+                let u1 = clamp((hi_ang - hemi_min) / PI, 0.0, 1.0);
+                let b0 = u32(clamp(floor(u0 * 32.0), 0.0, 31.0));
+                let b1 = u32(clamp(ceil(u1 * 32.0), 0.0, 32.0));
+                var sample_mask: u32 = 0u;
+                if (b1 > b0) {
+                    let cnt = b1 - b0;
+                    let bits = select((1u << cnt) - 1u, 0xFFFFFFFFu, cnt >= 32u);
+                    sample_mask = bits << b0;
                 }
-            }
-            // -side
-            let uv_n = uv - delta_uv;
-            if (all(uv_n >= vec2<f32>(0.0)) && all(uv_n <= vec2<f32>(1.0))) {
-                let d_n = load_hiz(uv_n, hiz_mip);
-                if (d_n < 0.99999) {
-                    let sn = reconstruct_world_pos(uv_n, d_n) - P;
-                    let dist = length(sn);
-                    if (dist > 1e-4) {
-                        let r_ratio = dist / gtao_rad;
-                        let falloff = clamp(1.0 - r_ratio * r_ratio, 0.0, 1.0);
-                        let c = dot(sn / dist, V);
-                        max_c_neg = max(max_c_neg, mix(-1.0, c, falloff));
+
+                let new_bits = sample_mask & (~vis_mask);
+                vis_mask = vis_mask | sample_mask;
+
+                // High-frequency near-field diffuse GI from newly covered sectors
+                if (new_bits != 0u && gtgi_int > 0.001) {
+                    let s_xy = clamp(vec2<i32>(uv_s * u.screen_params.xy), vec2<i32>(0), full_dims - vec2<i32>(1));
+                    let n_emit_raw = textureLoad(t_normal_rough, s_xy, 0).xyz;
+                    let n_emit_len = length(n_emit_raw);
+                    if (n_emit_len > 0.1) {
+                        let n_emit = n_emit_raw / n_emit_len;
+                        let n_recv_dot = max(dot(N, v_front), 0.0);
+                        let n_emit_dot = max(dot(n_emit, -v_front), 0.0);
+                        if (n_recv_dot > 0.0 && n_emit_dot > 0.0) {
+                            let sector_w = f32(countOneBits(new_bits)) / 32.0;
+                            let emit_rad = min(textureSampleLevel(t_prev_hdr, s_linear, uv_s, 0.0).rgb, vec3<f32>(10.0));
+                            gtgi_slice = gtgi_slice + emit_rad * (sector_w * n_recv_dot * n_emit_dot * falloff * proj_n_len);
+                        }
                     }
                 }
             }
         }
 
-        // Clamp horizon angles to [n - pi/2, n + pi/2] (Jimenez 2016 Eq. 7)
-        let h1 = n_ang + max(-acos(clamp(max_c_neg, -1.0, 1.0)) - n_ang, -HALF_PI);
-        let h2 = n_ang + min( acos(clamp(max_c_pos, -1.0, 1.0)) - n_ang,  HALF_PI);
-
-        // Exact cosine-weighted horizon integral (Jimenez 2016 Eq. 9)
-        let sin_n = sin(n_ang);
-        let i1 = -cos(2.0 * h1 - n_ang) + cos_n + 2.0 * h1 * sin_n;
-        let i2 = -cos(2.0 * h2 - n_ang) + cos_n + 2.0 * h2 * sin_n;
-        let slice_vis = clamp(proj_n_len * 0.25 * (i1 + i2), 0.0, 1.0);
+        // Occlusion from 32-bit visibility bitmask
+        let slice_occ = f32(countOneBits(vis_mask)) / 32.0;
+        let slice_vis = clamp(1.0 - slice_occ * proj_n_len, 0.0, 1.0);
         ao_sum = ao_sum + slice_vis;
+        gtgi_sum = gtgi_sum + gtgi_slice;
 
-        // Analytical bent normal direction in the slice plane (midpoint of unoccluded arc [h1, h2])
-        let h_mid = 0.5 * (h1 + h2);
-        let bent_slice = V * cos(h_mid) + ortho_dir * sin(h_mid);
-        bent_acc = bent_acc + bent_slice * (proj_n_len * slice_vis);
-        let _unused_h = h_pos + h_neg;
+        // Bent normal accumulated from the unoccluded sectors (~vis_mask) in 4 angular quadrants
+        let unocc_mask = ~vis_mask;
+        for (var q = 0u; q < 4u; q = q + 1u) {
+            let qw = f32(countOneBits((unocc_mask >> (q * 8u)) & 0xFFu)) / 32.0;
+            if (qw > 0.0) {
+                let theta_q = hemi_min + (f32(q) + 0.5) * (PI * 0.25);
+                let dir_q = V * cos(theta_q) + ortho_dir * sin(theta_q);
+                bent_acc = bent_acc + dir_q * (qw * proj_n_len);
+            }
+        }
     }
 
     let raw_ao = clamp(ao_sum / f32(GTAO_SLICES), 0.0, 1.0);
@@ -331,6 +356,7 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let N_bent = normalize(mix(N, normalize(bent_acc), bent_k));
     let mb_ao = multi_bounce_ao(ao, albedo);
+    let gtgi_irrad = (gtgi_sum / f32(GTAO_SLICES)) * PI * gtgi_int;
 
     // =========================================================================
     // PART 2: Global Diffuse GI — 5-Cone Voxel Cone Tracing + Skybox IBL
@@ -357,7 +383,8 @@ fn cs_gi_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cone_rad = hit.rgb * vox_diff_int + (1.0 - hit.a) * sky_fallback;
         diff_irrad = diff_irrad + cone_rad * cone_weights[ci];
     }
-    diff_irrad = diff_irrad * mb_ao;
+    // Clean frequency handoff: unoccluded sectors receive 3D VXGI + Skybox, occluded local sectors receive GTGI color bleed
+    diff_irrad = diff_irrad * mb_ao + gtgi_irrad;
     textureStore(out_gi_diffuse, vec2<i32>(gid.xy), vec4<f32>(diff_irrad, ao));
 
     // =========================================================================

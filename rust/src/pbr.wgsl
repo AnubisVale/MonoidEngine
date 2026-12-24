@@ -26,6 +26,7 @@ struct Uniforms {
     gi_params1: vec4<f32>,     // x = voxel_world_extent, y = gtao_intensity, z = gtao_radius, w = bent_normal_strength
     gi_params2: vec4<f32>,     // x = ssr_intensity, y = ssr_max_roughness, z = ssr_thickness, w = ssr_border_fade
     gi_params3: vec4<f32>,     // x = specular_occlusion_strength, yzw = voxel_center
+    gi_params4: vec4<f32>,     // x = gtgi_intensity, y = gtgi_thickness, zw = unused
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var t_font: texture_2d<f32>;

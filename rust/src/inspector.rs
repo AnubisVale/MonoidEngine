@@ -174,10 +174,11 @@ pub struct ComponentInspect {
 }
 
 
-pub const GI_FIELDS: [&str; 13] = [
+pub const GI_FIELDS: [&str; 15] = [
     "enabled", "vox_diff", "vox_spec", "vox_bounce", "vox_extent",
     "gtao_int", "gtao_rad", "bent_nrm",
     "ssr_int", "ssr_max_r", "ssr_thick", "ssr_fade", "spec_occ",
+    "gtgi_int", "gtgi_thick",
 ];
 pub const MAT_FIELDS: [&str; 12] = ["base.r", "base.g", "base.b", "hue", "metallic", "roughness", "clearcoat", "cc_rough", "ior", "emit.r", "emit.g", "emit.b"];
 pub const LIGHT_FIELDS: [&str; 4] = ["color.r", "color.g", "color.b", "intensity"];
@@ -393,6 +394,8 @@ pub fn read_field_value(world: &World, id: FieldId) -> Option<FieldValue> {
                 10 => Some(FieldValue::Float(g.ssr_thickness)),
                 11 => Some(FieldValue::Float(g.ssr_border_fade)),
                 12 => Some(FieldValue::Float(g.specular_occlusion_strength)),
+                13 => Some(FieldValue::Float(g.gtgi_intensity)),
+                14 => Some(FieldValue::Float(g.gtgi_thickness)),
                 _ => None,
             }
         }
@@ -435,7 +438,7 @@ pub fn inspect_entity(world: &World, entity: Entity) -> Vec<ComponentInspect> {
     if world.lights.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::DirectionalLight, 4); }
     if world.skyboxes.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Skybox, 40); }
     if world.cameras.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Camera, 4); }
-    if world.gi.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::GlobalIllumination, 13); }
+    if world.gi.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::GlobalIllumination, 15); }
     if world.renderables.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::Renderable, 0); }
     if world.inputs.dense_of(entity).is_some() { push_comp(&mut out, ComponentKind::UserInput, 0); }
 
@@ -595,6 +598,8 @@ pub fn apply_field_edit(world: &mut World, id: FieldId, val: FieldValue) -> bool
                 10 => g.ssr_thickness = as_f32.clamp(0.01, 2.0),
                 11 => g.ssr_border_fade = as_f32.clamp(0.01, 0.45),
                 12 => g.specular_occlusion_strength = as_f32.clamp(0.0, 2.0),
+                13 => g.gtgi_intensity = as_f32.clamp(0.0, 4.0),
+                14 => g.gtgi_thickness = as_f32.clamp(0.02, 2.0),
                 _ => return false,
             }
             world.gi.insert(e, g);

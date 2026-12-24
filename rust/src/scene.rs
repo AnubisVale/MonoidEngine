@@ -373,6 +373,8 @@ pub struct GlobalIllumination {
     pub ssr_thickness: f32,
     pub ssr_border_fade: f32,
     pub specular_occlusion_strength: f32,
+    pub gtgi_intensity: f32,
+    pub gtgi_thickness: f32,
 }
 impl Default for GlobalIllumination {
     fn default() -> Self {
@@ -391,6 +393,8 @@ impl Default for GlobalIllumination {
             ssr_thickness: 0.15,
             ssr_border_fade: 0.10,
             specular_occlusion_strength: 1.0,
+            gtgi_intensity: 1.0,
+            gtgi_thickness: 0.25,
         }
     }
 }

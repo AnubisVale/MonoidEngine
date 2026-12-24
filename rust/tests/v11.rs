@@ -56,7 +56,7 @@ fn gi_inspector_reflection_exposes_all_13_fields_with_clamps() {
     let s = spawn_scene(&mut w);
     let comps = inspect_entity(&w, s.gi);
     let gi_comp = comps.iter().find(|c| c.kind == ComponentKind::GlobalIllumination).expect("GI reflected");
-    assert_eq!(gi_comp.fields.len(), 13);
+    assert_eq!(gi_comp.fields.len(), 15);
     assert_eq!(ComponentKind::from_u8(13), Some(ComponentKind::GlobalIllumination));
     assert_eq!(ComponentKind::GlobalIllumination.name(), "GlobalIllumination");
 

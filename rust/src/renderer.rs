@@ -44,6 +44,7 @@ pub struct Uniforms {
     pub gi_params1: [f32; 4],
     pub gi_params2: [f32; 4],
     pub gi_params3: [f32; 4],
+    pub gi_params4: [f32; 4],
 }
 
 #[repr(C)]
@@ -165,6 +166,7 @@ pub fn build_uniforms(
             g.ssr_border_fade.clamp(0.01, 0.45),
         ],
         gi_params3: [g.specular_occlusion_strength.max(0.0), 0.0, 0.0, 0.0],
+        gi_params4: [g.gtgi_intensity.clamp(0.0, 4.0), g.gtgi_thickness.clamp(0.02, 2.0), 0.0, 0.0],
     };
     UniformsData { uniforms: u, view_proj: vp, eye }
 }
